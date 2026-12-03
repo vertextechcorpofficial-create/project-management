@@ -530,7 +530,7 @@ export function AccessList({
                         <AlertDialogDescription>
                             {pendingRevoke === null
                                 ? ""
-                                : `${pendingRevoke.full_name} will lose Edit access to this department's tasks — including assigning people, setting status and priority, and changing dates and custom fields. Everything else stays, and they can still work on tasks they created. This can be granted again later.`}
+                                : `${pendingRevoke.full_name} will lose Edit access to this department's tasks — including creating, moving, assigning, deleting, setting status and priority, and changing dates and custom fields. They will only be able to view tasks until access is granted again.`}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

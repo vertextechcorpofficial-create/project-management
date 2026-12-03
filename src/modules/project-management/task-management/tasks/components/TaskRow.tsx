@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, type CSSProperties, type HTMLAttributes, type ReactNode, type Ref } from "react";
+import { useCallback, useMemo, type CSSProperties, type HTMLAttributes, type ReactNode, type Ref } from "react";
 import { ChevronRight, Pencil, Plus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -19,6 +19,7 @@ import type { TreeNode } from "../utils/tree";
 import { AssigneeStack, type TaskAssigneeView } from "./AssigneeStack";
 import { resolveTaskTags, TaskTagStack } from "./TaskTags";
 import { parseDateOnly } from "./SingleDatePicker";
+import { TaskCombobox, type TaskComboboxOption } from "./TaskCombobox";
 import {
     TaskCellEditor,
     type CellEditRequest,
@@ -203,7 +204,7 @@ export function formatTaskFieldValue(field: TaskField, value: string | null | un
 
 /** The one display geometry of an editable cell's hit target: full-cell, left-aligned, quiet until hover. */
 const CELL_BUTTON_CLASS =
-    "block w-full min-w-0 rounded px-1 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+    "block w-full min-w-0 cursor-pointer rounded px-1 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 /**
  * A custom `select` answer as the module's chip: a live choice tints from and glyphs with its own
@@ -389,11 +390,24 @@ export function TaskRow({
     );
 
     const title = patched(patchFor("title"), "title", node.title);
-    const status = patched(patchFor("status"), "status", node.status);
+    const statusPatch = patchFor("status");
+    const status = patched(statusPatch, "status", node.status);
+    const isStatusInFlight = statusPatch !== undefined;
     const priority = patched(patchFor("priority"), "priority", node.priority);
     const assignees = patched(patchFor("assignees"), "assignees", node.assignees);
     const startDate = patched(patchFor("start"), "start_date", node.start_date);
     const endDate = patched(patchFor("due"), "end_date", node.end_date);
+
+    const statusOptions = useMemo<readonly TaskComboboxOption[]>(
+        () =>
+            (catalogs?.statuses ?? []).map((option) => ({
+                value: String(option.id),
+                label: option.label,
+                color: option.color,
+                icon: option.icon,
+            })),
+        [catalogs?.statuses],
+    );
 
     // An edit affordance only exists when the row is editable AND the module wired the handlers —
     // a read-only row (or one rendered from fixtures) stays exactly as it was before.
@@ -491,7 +505,7 @@ export function TaskRow({
                             aria-expanded={isExpanded}
                             data-slot="task-tree-expand"
                             onClick={() => onToggleExpand(node.id)}
-                            className="shrink-0 text-muted-foreground hover:text-foreground"
+                            className="shrink-0 cursor-pointer text-muted-foreground hover:text-foreground"
                         >
                             <ChevronRight
                                 className={cn("size-3.5 transition-transform", isExpanded && "rotate-90")}
@@ -533,14 +547,40 @@ export function TaskRow({
                      * shift the title. `density="dense"` holds the 20px row and the title truncates
                      * against the column's own width, so widening the column reveals more of it.
                      */}
-                                        {hasChildren ? null : gripSlot}
-{status !== null ? (
-                        <CatalogStatusIcon
-                            icon={status.icon}
-                            color={status.color}
-                            tone="status"
-                            density="dense"
-                        />
+                    {hasChildren ? null : gripSlot}
+                    {status !== null ? (
+                        editable && statusOptions.length > 0 ? (
+                            <TaskCombobox
+                                triggerVariant="icon"
+                                ariaLabel={`Edit status for ${title}`}
+                                triggerTitle={`Change status (${status.label})`}
+                                searchPlaceholder="Search statuses..."
+                                options={statusOptions}
+                                value={String(node.status_id)}
+                                disabled={isStatusInFlight}
+                                clearable={false}
+                                onValueChange={(next) => {
+                                    if (next !== null) {
+                                        commitEdit("status", { kind: "status", id: Number(next) });
+                                    }
+                                }}
+                                triggerContent={
+                                    <CatalogStatusIcon
+                                        icon={status.icon}
+                                        color={status.color}
+                                        tone="status"
+                                        density="dense"
+                                    />
+                                }
+                            />
+                        ) : (
+                            <CatalogStatusIcon
+                                icon={status.icon}
+                                color={status.color}
+                                tone="status"
+                                density="dense"
+                            />
+                        )
                     ) : null}
                     {editable && isCellEditing("title") ? (
                         <div className="min-w-0 flex-1">
@@ -580,7 +620,7 @@ export function TaskRow({
                                             aria-label={`Add subtask to ${title}`}
                                             title="Add subtask"
                                             data-slot="task-row-add-subtask"
-                                            className="rounded-full bg-primary/10 text-primary transition-[transform,background-color,box-shadow,color] duration-150 hover:-translate-y-px hover:bg-primary/20 hover:shadow-sm active:translate-y-0 active:scale-90 active:bg-primary/25"
+                                            className="cursor-pointer rounded-full bg-primary/10 text-primary transition-[transform,background-color,box-shadow,color] duration-150 hover:-translate-y-px hover:bg-primary/20 hover:shadow-sm active:translate-y-0 active:scale-90 active:bg-primary/25"
                                             onClick={() => onAddSubtask(node.id)}
                                         >
                                             <Plus className="size-3.5" aria-hidden="true" />
@@ -593,7 +633,7 @@ export function TaskRow({
                                         aria-label={`Edit title for ${title}`}
                                         title={`Edit title for ${title}`}
                                         data-slot="task-row-edit-title"
-                                        className="rounded-full text-muted-foreground transition-[transform,background-color,box-shadow,color] duration-150 hover:-translate-y-px hover:bg-muted hover:text-foreground hover:shadow-sm active:translate-y-0 active:scale-90"
+                                        className="cursor-pointer rounded-full text-muted-foreground transition-[transform,background-color,box-shadow,color] duration-150 hover:-translate-y-px hover:bg-muted hover:text-foreground hover:shadow-sm active:translate-y-0 active:scale-90"
                                         onClick={() => startEdit("title")}
                                     >
                                         <Pencil className="size-3.5" aria-hidden="true" />

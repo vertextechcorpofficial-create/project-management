@@ -181,9 +181,7 @@ export async function PATCH(
         // spent four round trips where two do — the gate is the same predicate, only inline.
         const permissions = await getPermissionContext(actor);
         if (!permissions.canEditThisTask(task)) {
-            throw new PermissionError(
-                "FORBIDDEN: Editing this task requires Edit access, or being its creator",
-            );
+            throw new PermissionError("FORBIDDEN: Editing this task requires Edit access");
         }
 
         const body = await parseBody(req, UpdateTaskSchema);

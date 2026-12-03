@@ -40,6 +40,7 @@ import {
     type TaskRowView,
 } from "./TaskRow";
 import { TaskPriorityBadge, TaskStatusBadge } from "./TaskRowBadges";
+import { TaskCombobox, type TaskComboboxOption } from "./TaskCombobox";
 import { resolveTaskTags, TaskTagStack } from "./TaskTags";
 import type { CellEditRequest, CellMemberOption } from "./TaskCellEditor";
 import type { TaskCatalogs, TaskField } from "../hooks/useTasks";
@@ -282,6 +283,17 @@ export function TaskTree({
 }: TaskTreeProps) {
     // The pager's slice is rendered verbatim when given; otherwise the tree flattens the forest
     // itself. `roots` is still the FULL forest either way, so `positions` stays whole-forest.
+    const statusOptions = useMemo<readonly TaskComboboxOption[]>(
+        () =>
+            (catalogs?.statuses ?? []).map((option) => ({
+                value: String(option.id),
+                label: option.label,
+                color: option.color,
+                icon: option.icon,
+            })),
+        [catalogs?.statuses],
+    );
+
     const visible = useMemo(
         () => rows ?? flattenVisible(roots, expandedIds),
         [rows, roots, expandedIds],
@@ -448,6 +460,12 @@ export function TaskTree({
                             const expandLabel = isExpanded ? `Collapse ${node.title}` : `Expand ${node.title}`;
                             const startText = formatTaskDate(node.start_date);
                             const endText = formatTaskDate(node.end_date);
+                            const cardStatusPatch = cellPatches?.get(`${node.id}:status`);
+                            const cardStatus =
+                                cardStatusPatch?.status !== undefined
+                                    ? cardStatusPatch.status
+                                    : node.status;
+                            const isCardStatusInFlight = cardStatusPatch !== undefined;
 
                             return (
                                 <li
@@ -527,13 +545,48 @@ export function TaskTree({
                                                  * An unresolved FK draws nothing — the badge strip
                                                  * below already carries the placeholder.
                                                  */}
-                                                {node.status !== null ? (
-                                                    <CatalogStatusIcon
-                                                        icon={node.status.icon}
-                                                        color={node.status.color}
-                                                        tone="status"
-                                                        density="dense"
-                                                    />
+                                                {cardStatus !== null ? (
+                                                    node.can_edit &&
+                                                    onCommitCellEdit !== undefined &&
+                                                    statusOptions.length > 0 ? (
+                                                        <TaskCombobox
+                                                            triggerVariant="icon"
+                                                            ariaLabel={`Edit status for ${node.title}`}
+                                                            triggerTitle={`Change status (${cardStatus.label})`}
+                                                            searchPlaceholder="Search statuses..."
+                                                            options={statusOptions}
+                                                            value={String(node.status_id)}
+                                                            disabled={isCardStatusInFlight}
+                                                            clearable={false}
+                                                            onValueChange={(next) => {
+                                                                if (next !== null) {
+                                                                    onCommitCellEdit(
+                                                                        node.id,
+                                                                        "status",
+                                                                        {
+                                                                            kind: "status",
+                                                                            id: Number(next),
+                                                                        },
+                                                                    );
+                                                                }
+                                                            }}
+                                                            triggerContent={
+                                                                <CatalogStatusIcon
+                                                                    icon={cardStatus.icon}
+                                                                    color={cardStatus.color}
+                                                                    tone="status"
+                                                                    density="dense"
+                                                                />
+                                                            }
+                                                        />
+                                                    ) : (
+                                                        <CatalogStatusIcon
+                                                            icon={cardStatus.icon}
+                                                            color={cardStatus.color}
+                                                            tone="status"
+                                                            density="dense"
+                                                        />
+                                                    )
                                                 ) : null}
                                                 <p
                                                     className="min-w-0 break-words text-sm font-medium"
@@ -552,7 +605,7 @@ export function TaskTree({
                                                 className="flex flex-wrap items-center gap-1.5"
                                             >
                                                 <TaskPriorityBadge priority={node.priority} />
-                                                <TaskStatusBadge status={node.status} />
+                                                <TaskStatusBadge status={cardStatus} />
                                                 {node.can_edit && onEditTags ? (
                                                     <button
                                                         type="button"

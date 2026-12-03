@@ -311,7 +311,17 @@ export function TreeDndProvider({
              * projected level's indent inside the title cell, so the line's start reads as the depth.
              */
             const listRect = container.getBoundingClientRect();
-            const anchorBottom = index === 0 ? 0 : (rects[index - 1]?.bottom ?? 0) - listRect.top;
+            const tbodyTop = container.querySelector("tbody")?.getBoundingClientRect().top;
+            const topAnchor =
+                tbodyTop !== undefined
+                    ? tbodyTop - listRect.top
+                    : rects[0] !== undefined
+                      ? rects[0].top - listRect.top
+                      : 0;
+            const anchorBottom =
+                index === 0
+                    ? topAnchor
+                    : (rects[index - 1]?.bottom ?? topAnchor) - listRect.top;
             const titleCell = container.querySelector<HTMLElement>(
                 `tr[data-task-id="${gesture.id}"] [data-slot="task-title-cell"]`,
             );
@@ -339,7 +349,13 @@ export function TreeDndProvider({
         const target = event.target as HTMLElement;
         if (target.closest("button, input, textarea, select, a, [role='combobox']") !== null) return;
 
-        const row = target.closest<HTMLElement>("tr[data-task-id]");
+        // Scope drag initiation to the task title cell so data columns (Tags, Assignees, Start,
+        // Due, Priority, Status, custom fields, Actions) remain cleanly clickable without drag
+        // interference.
+        const titleCell = target.closest<HTMLElement>('[data-slot="task-title-cell"]');
+        if (titleCell === null) return;
+
+        const row = titleCell.closest<HTMLElement>("tr[data-task-id]");
         if (row === null) return;
         // Touch drags start on the grip only, so a swipe still scrolls the list.
         if (

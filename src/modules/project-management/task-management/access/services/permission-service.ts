@@ -157,51 +157,35 @@ export async function getPermissionContext(actor: ScopedActor): Promise<Permissi
     };
 }
 
-/** Creates a task. Every member of the department may; kept as an assert for the route contract. */
+/** Creates a task. Requires Edit access. */
 export async function assertCanCreate(actor: ScopedActor): Promise<void> {
     const permissions = await getPermissionContext(actor);
     if (!permissions.canCreate) {
-        throw new PermissionError("FORBIDDEN: Creating a task requires a resolved department");
+        throw new PermissionError("FORBIDDEN: Creating a task requires Edit access");
     }
 }
 
-/**
- * Edits a task's fields. ROW-AWARE: head or granted member, otherwise the task's creator — a member
- * who raised a task can always finish it, but a plain member working on someone else's task cannot.
- * Calls `canEditThisTask`, the same predicate that computes the row's `can_edit` payload.
- */
+/** Edits a task's fields. Requires Edit access. */
 export async function assertCanEdit(actor: ScopedActor, task: TaskCreatorRow): Promise<void> {
     const permissions = await getPermissionContext(actor);
     if (!permissions.canEditThisTask(task)) {
-        throw new PermissionError(
-            "FORBIDDEN: Editing this task requires Edit access, or being its creator",
-        );
+        throw new PermissionError("FORBIDDEN: Editing this task requires Edit access");
     }
 }
 
-/**
- * Moves (reorders or re-parents) a task. The matrix defines this as `edit`, so this is the same
- * row-aware predicate as `assertCanEdit` — the move route must never grow an independent gate.
- */
+/** Moves (reorders or re-parents) a task. Requires Edit access. */
 export async function assertCanMove(actor: ScopedActor, task: TaskCreatorRow): Promise<void> {
     const permissions = await getPermissionContext(actor);
     if (!permissions.canEditThisTask(task)) {
-        throw new PermissionError(
-            "FORBIDDEN: Moving this task requires Edit access, or being its creator",
-        );
+        throw new PermissionError("FORBIDDEN: Moving this task requires Edit access");
     }
 }
 
-/**
- * Deletes a task. Row-aware: head or granted member, otherwise the task's creator. Calls
- * `canDeleteThisTask`, the same predicate that computes the row's `can_delete` payload.
- */
+/** Deletes a task. Requires Edit access. */
 export async function assertCanDelete(actor: ScopedActor, task: TaskCreatorRow): Promise<void> {
     const permissions = await getPermissionContext(actor);
     if (!permissions.canDeleteThisTask(task)) {
-        throw new PermissionError(
-            "FORBIDDEN: Deleting this task requires Edit access, or being its creator",
-        );
+        throw new PermissionError("FORBIDDEN: Deleting this task requires Edit access");
     }
 }
 
