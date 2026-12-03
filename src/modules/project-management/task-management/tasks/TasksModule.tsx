@@ -1125,7 +1125,7 @@ export function TasksModule({ userId }: TasksModuleProps) {
                 roots={filteredRoots}
                 expandedIds={renderExpandedIds}
                 allRows={items}
-                reorderDisabled={isFiltering}
+                reorderDisabled={isFiltering || capabilities?.canEdit !== true}
                 onMove={handleTreeMove}
             >
                 <TaskTree

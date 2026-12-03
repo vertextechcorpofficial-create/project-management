@@ -111,6 +111,16 @@ export interface TaskComboboxProps {
      * as an unselected radio. The selected row's check is the only mark such a control needs.
      */
     readonly showStatusIcon?: boolean;
+    /**
+     * `"default"` renders the bordered full-width trigger; `"icon"` renders a compact button
+     * wrapping `triggerContent` (or the selected option's status glyph) with a readable fixed-width
+     * popover so clicking a status icon opens the same picker right where it was clicked.
+     */
+    readonly triggerVariant?: "default" | "icon";
+    /** Custom icon/glyph rendered inside the `"icon"` trigger (e.g. an optimistically patched glyph). */
+    readonly triggerContent?: React.ReactNode;
+    /** Tooltip shown on hover for the `"icon"` trigger; defaults to `ariaLabel`. */
+    readonly triggerTitle?: string;
 }
 
 /** Keys that move cmdk's highlight, i.e. proof the reader picked a row on purpose. */
@@ -160,6 +170,9 @@ export function TaskCombobox({
     emptyMessage = "No matches.",
     clearable = true,
     showStatusIcon = true,
+    triggerVariant = "default",
+    triggerContent,
+    triggerTitle,
 }: TaskComboboxProps) {
     const { labels, colors, icons } = React.useMemo(() => indexOptions(options), [options]);
 
@@ -215,6 +228,136 @@ export function TaskCombobox({
     );
 
     const selectedLabel = value === null ? null : labels.get(value) ?? value;
+    const isIconTrigger = triggerVariant === "icon";
+
+    const popoverContent = (
+        <PopoverPrimitive.Portal container={container ?? undefined}>
+            <PopoverPrimitive.Content
+                data-slot="task-combobox-content"
+                align="start"
+                sideOffset={isIconTrigger ? 6 : 4}
+                /*
+                 * Inside a dialog the popup lives in the dialog's DOM, and a dialog clips its
+                 * overflow — so the popup must be laid out to FIT the dialog rather than
+                 * escape it. Collision is measured against the dialog box, which makes Radix
+                 * flip the list above the trigger when there is no room below, and the list
+                 * caps itself to the height Radix reports (see `CommandList` below).
+                 */
+                collisionBoundary={container ?? undefined}
+                collisionPadding={8}
+                aria-label={`${ariaLabel} options`}
+                className={cn(
+                    "z-[9999] overflow-hidden rounded-md border bg-popover p-0 text-popover-foreground shadow-md outline-hidden",
+                    isIconTrigger
+                        ? "w-[240px] max-w-[calc(100vw-2rem)]"
+                        : "w-(--radix-popover-trigger-width) min-w-(--radix-popover-trigger-width)",
+                    "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
+                )}
+            >
+                <Command loop onKeyDown={handleCommandKeyDown}>
+                    <CommandInput
+                        placeholder={searchPlaceholder}
+                        aria-label={`Search ${ariaLabel}`}
+                        value={query}
+                        onValueChange={setQuery}
+                        onKeyDown={handleInputKeyDown}
+                    />
+                    <CommandList
+                        id={listId}
+                        // Radix reports how much room the popup has inside its collision
+                        // boundary; the search field above takes the rest, so the list
+                        // scrolls instead of growing past the dialog's edge.
+                        style={{
+                            maxHeight:
+                                "calc(var(--radix-popover-content-available-height) - 2.75rem)",
+                        }}
+                    >
+                        <CommandEmpty>{emptyMessage}</CommandEmpty>
+                        <CommandGroup>
+                            {options.map((option) => (
+                                <CommandItem
+                                    key={option.value}
+                                    // cmdk filters on `value` plus `keywords`; the id keeps
+                                    // selection unambiguous while the label stays searchable.
+                                    value={option.value}
+                                    keywords={[option.label]}
+                                    onSelect={() => {
+                                        onValueChange(option.value);
+                                        setOpen(false);
+                                    }}
+                                    className="gap-2"
+                                >
+                                    {/*
+                                     * The glyph is ALWAYS drawn for a catalog: an option with no
+                                     * stored icon falls back to the foundation's default marker, so
+                                     * the option column stays uniform. A non-catalog row set opts
+                                     * out (`showStatusIcon={false}`) so its rows are plain text.
+                                     */}
+                                    {showStatusIcon ? (
+                                        <CatalogStatusIcon
+                                            icon={icons.get(option.value)}
+                                            color={colors.get(option.value)}
+                                            tone="status"
+                                            density="comfortable"
+                                        />
+                                    ) : null}
+                                    <span className="min-w-0 flex-1 truncate">
+                                        {option.label}
+                                    </span>
+                                    {option.value === value ? (
+                                        <Check
+                                            className="size-3.5 shrink-0 text-primary"
+                                            aria-hidden="true"
+                                        />
+                                    ) : null}
+                                </CommandItem>
+                            ))}
+                        </CommandGroup>
+                    </CommandList>
+                </Command>
+            </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+    );
+
+    if (isIconTrigger) {
+        return (
+            <span
+                ref={rootRef}
+                data-slot="task-combobox"
+                className="inline-flex shrink-0 items-center"
+            >
+                <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
+                    <PopoverPrimitive.Trigger asChild>
+                        <button
+                            type="button"
+                            role="combobox"
+                            aria-expanded={open}
+                            aria-controls={open ? listId : undefined}
+                            aria-haspopup="listbox"
+                            aria-label={ariaLabel}
+                            title={triggerTitle ?? ariaLabel}
+                            data-slot="task-combobox-icon-trigger"
+                            disabled={disabled}
+                            className={cn(
+                                "-m-1 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-sm p-1 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50",
+                                className,
+                            )}
+                        >
+                            {triggerContent ?? (
+                                <CatalogStatusIcon
+                                    icon={value === null ? undefined : icons.get(value)}
+                                    color={value === null ? undefined : colors.get(value)}
+                                    tone="status"
+                                    density="dense"
+                                />
+                            )}
+                        </button>
+                    </PopoverPrimitive.Trigger>
+                    {popoverContent}
+                </PopoverPrimitive.Root>
+            </span>
+        );
+    }
 
     return (
         <div
@@ -269,89 +412,7 @@ export function TaskCombobox({
                     </button>
                 </PopoverPrimitive.Trigger>
 
-                <PopoverPrimitive.Portal container={container ?? undefined}>
-                    <PopoverPrimitive.Content
-                        data-slot="task-combobox-content"
-                        align="start"
-                        sideOffset={4}
-                        /*
-                         * Inside a dialog the popup lives in the dialog's DOM, and a dialog clips its
-                         * overflow — so the popup must be laid out to FIT the dialog rather than
-                         * escape it. Collision is measured against the dialog box, which makes Radix
-                         * flip the list above the trigger when there is no room below, and the list
-                         * caps itself to the height Radix reports (see `CommandList` below).
-                         */
-                        collisionBoundary={container ?? undefined}
-                        collisionPadding={8}
-                        aria-label={`${ariaLabel} options`}
-                        className={cn(
-                            "z-[9999] w-(--radix-popover-trigger-width) min-w-(--radix-popover-trigger-width) overflow-hidden rounded-md border bg-popover p-0 text-popover-foreground shadow-md outline-hidden",
-                            "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
-                        )}
-                    >
-                        <Command loop onKeyDown={handleCommandKeyDown}>
-                            <CommandInput
-                                placeholder={searchPlaceholder}
-                                aria-label={`Search ${ariaLabel}`}
-                                value={query}
-                                onValueChange={setQuery}
-                                onKeyDown={handleInputKeyDown}
-                            />
-                            <CommandList
-                                id={listId}
-                                // Radix reports how much room the popup has inside its collision
-                                // boundary; the search field above takes the rest, so the list
-                                // scrolls instead of growing past the dialog's edge.
-                                style={{
-                                    maxHeight:
-                                        "calc(var(--radix-popover-content-available-height) - 2.75rem)",
-                                }}
-                            >
-                                <CommandEmpty>{emptyMessage}</CommandEmpty>
-                                <CommandGroup>
-                                    {options.map((option) => (
-                                        <CommandItem
-                                            key={option.value}
-                                            // cmdk filters on `value` plus `keywords`; the id keeps
-                                            // selection unambiguous while the label stays searchable.
-                                            value={option.value}
-                                            keywords={[option.label]}
-                                            onSelect={() => {
-                                                onValueChange(option.value);
-                                                setOpen(false);
-                                            }}
-                                            className="gap-2"
-                                        >
-                                            {/*
-                                             * The glyph is ALWAYS drawn for a catalog: an option with no
-                                             * stored icon falls back to the foundation's default marker, so
-                                             * the option column stays uniform. A non-catalog row set opts
-                                             * out (`showStatusIcon={false}`) so its rows are plain text.
-                                             */}
-                                            {showStatusIcon ? (
-                                                <CatalogStatusIcon
-                                                    icon={icons.get(option.value)}
-                                                    color={colors.get(option.value)}
-                                                    tone="status"
-                                                    density="comfortable"
-                                                />
-                                            ) : null}
-                                            <span className="min-w-0 flex-1 truncate">
-                                                {option.label}
-                                            </span>
-                                            {option.value === value ? (
-                                                <Check
-                                                    className="size-3.5 shrink-0 text-primary"
-                                                    aria-hidden="true"
-                                                />
-                                            ) : null}
-                                        </CommandItem>
-                                    ))}
-                                </CommandGroup>
-                            </CommandList>
-                        </Command>
-                    </PopoverPrimitive.Content>
-                </PopoverPrimitive.Portal>
+                {popoverContent}
             </PopoverPrimitive.Root>
 
             {/*
