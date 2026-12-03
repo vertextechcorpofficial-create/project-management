@@ -49,7 +49,7 @@ export function SortableTaskRow({ node, ...rowProps }: SortableTaskRowProps) {
                 isReorderDisabled
                     ? undefined
                     : activeId === null
-                      ? "[&_[data-slot=task-title-cell]]:cursor-grab"
+                      ? "cursor-grab"
                       : "cursor-grabbing select-none",
             )}
             dragHandle={isGhost ? undefined : dragHandle}

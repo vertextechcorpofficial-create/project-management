@@ -349,13 +349,7 @@ export function TreeDndProvider({
         const target = event.target as HTMLElement;
         if (target.closest("button, input, textarea, select, a, [role='combobox']") !== null) return;
 
-        // Scope drag initiation to the task title cell so data columns (Tags, Assignees, Start,
-        // Due, Priority, Status, custom fields, Actions) remain cleanly clickable without drag
-        // interference.
-        const titleCell = target.closest<HTMLElement>('[data-slot="task-title-cell"]');
-        if (titleCell === null) return;
-
-        const row = titleCell.closest<HTMLElement>("tr[data-task-id]");
+        const row = target.closest<HTMLElement>("tr[data-task-id]");
         if (row === null) return;
         // Touch drags start on the grip only, so a swipe still scrolls the list.
         if (
