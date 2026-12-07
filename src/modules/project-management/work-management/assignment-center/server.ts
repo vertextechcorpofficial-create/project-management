@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import { cookies } from "next/headers";
 import { COOKIE_NAME, decodeJwtPayload } from "@/lib/auth-utils";
 import { canEdit, requireRule, WorkError, workspaceAllowed } from "./policies";
-import type { Bootstrap, Employee, Role, Schedule, Task, Workspace } from "./types";
+import type { Bootstrap, Employee, Role, Schedule, Task, WorkFile, Workspace } from "./types";
 import { isActiveEmployeeFlag } from "./employee-policy";
 import { LiveReader, type ReadPeriod } from "./live-read";
 import { addDays, localDate, parseUtcTimestamp, wallToUtc } from "./recurrence";
 import { resolveWorkspaceReadAccess } from "./workspace-access";
-import { DirectusClient } from "./directus-client";
-import { TaskWriter } from "./task-writer";
+import { DirectusClient, type WorkDatabase } from "./directus-client";
+import { persistReferenceFiles, TaskWriter } from "./task-writer";
 import { Amendment, DeadlineInput, ReasonInput, SubmissionInput } from "./schemas";
 import { emptyState, WorkEngine } from "./engine";
 
@@ -67,7 +67,7 @@ export async function liveBootstrap(): Promise<Bootstrap> {
   // home department. It never implies global scope; only a GLOBAL_ASSIGNOR grant does that.
   if (readAccess.workspaces.includes("assignor") && !roles.includes("GLOBAL_ASSIGNOR") && !roles.includes("DEPARTMENT_ASSIGNOR")) roles.push("DEPARTMENT_ASSIGNOR");
   const actor: Employee = { id: userId, name: [user.user_fname, user.user_lname].filter(Boolean).join(" "), department_id: String(user.user_department ?? ""), department: departments[0]?.department_name ?? "No department", roles, read_workspaces: readAccess.workspaces, read_all_departments: readAccess.allDepartments };
-   return { mode: "LIVE", writes_enabled: true, uploads_enabled: false, reference_uploads_enabled: false, workspace_access: readAccess.workspaces, actor, identities: [], employees: [actor], capabilities: { assign: roles.includes("GLOBAL_ASSIGNOR") || roles.includes("DEPARTMENT_ASSIGNOR"), global: roles.includes("GLOBAL_ASSIGNOR"), executive: workspaceAllowed(actor, "executive") }, blockers: ["Task reference attachments are not enabled in this workspace."] };
+   return { mode: "LIVE", writes_enabled: true, uploads_enabled: false, reference_uploads_enabled: true, workspace_access: readAccess.workspaces, actor, identities: [], employees: [actor], capabilities: { assign: roles.includes("GLOBAL_ASSIGNOR") || roles.includes("DEPARTMENT_ASSIGNOR"), global: roles.includes("GLOBAL_ASSIGNOR"), executive: workspaceAllowed(actor, "executive") }, blockers: [] };
 }
 
 export async function liveCreateTask(raw: unknown, key: string, workspace: Workspace) {
@@ -75,19 +75,26 @@ export async function liveCreateTask(raw: unknown, key: string, workspace: Works
  requireRule(workspace === "assignor", 403, "ASSIGNOR_WORKSPACE_REQUIRED", "Create tasks from the Assignor workspace.");
   requireRule(bootstrap.writes_enabled, 503, "WRITES_DISABLED", "Task creation is not currently available.");
   const database = new DirectusClient(process.env.NEXT_PUBLIC_API_BASE_URL ?? "", process.env.DIRECTUS_STATIC_TOKEN ?? "");
- const reader = new LiveReader((collection, fields, filter, limit, page) => database.read(collection, fields, filter, limit, page));
- const employees = await reader.directory(bootstrap.actor, "assignor");
- if (!employees.some(employee => employee.id === bootstrap.actor.id)) employees.push(bootstrap.actor);
-  return new TaskWriter(database).save(bootstrap.actor, employees, raw, key);
+  const reader = new LiveReader((collection, fields, filter, limit, page) => database.read(collection, fields, filter, limit, page));
+  const employees = await reader.directory(bootstrap.actor, "assignor");
+  if (!employees.some(employee => employee.id === bootstrap.actor.id)) employees.push(bootstrap.actor);
+  const files = await loadReferenceFiles(database, bootstrap.actor);
+  return new TaskWriter(database).save(bootstrap.actor, employees, files, raw, key);
 }
 
 function workDatabase() {
   return new DirectusClient(process.env.NEXT_PUBLIC_API_BASE_URL ?? "", process.env.DIRECTUS_STATIC_TOKEN ?? "");
 }
 
+async function loadReferenceFiles(database: WorkDatabase, actor: Employee): Promise<WorkFile[]> {
+  const rows = await database.read("pm_work_staged_upload", ["id", "owner_id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "sha256", "expires_at"], { owner_id: { _eq: actor.id }, state: { _eq: "VERIFIED" } }, 250);
+  const now = Date.now();
+  return rows.map(row => { const expiresAt = parseUtcTimestamp(String(row.expires_at)); return { id: String(row.id), owner_id: String(row.owner_id), name: String(row.original_filename), mime: String(row.mime_type), size: Number(row.size_bytes ?? 0), sha256: String(row.sha256 ?? ""), expires_at: Number.isFinite(expiresAt) ? new Date(expiresAt).toISOString() : "", state: "VERIFIED" as const, bytes: "" }; }).filter(file => file.expires_at && parseUtcTimestamp(file.expires_at) > now);
+}
+
 export async function liveStageUpload(file: File, workspace: Workspace) {
  const bootstrap = await liveBootstrap();
-  requireRule(workspace === "my-tasks" && bootstrap.uploads_enabled, 403, "UPLOADS_UNAVAILABLE", "Deliverable uploads are not currently available in this workspace.");
+  requireRule((workspace === "assignor" && bootstrap.reference_uploads_enabled) || (workspace === "my-tasks" && bootstrap.uploads_enabled), 403, "UPLOADS_UNAVAILABLE", "File uploads are not currently available in this workspace.");
  requireRule(file.size > 0, 422, "FILE_REQUIRED", "Choose a nonempty file.");
  requireRule(file.size <= 5 * 1024 * 1024, 413, "FILE_TOO_LARGE", "Each attachment must be no larger than 5 MB.");
   const db = workDatabase();
@@ -255,8 +262,9 @@ export async function liveAmendTask(taskId: string, raw: unknown, key: string, w
  requireRule(canEdit(bootstrap.actor, task), 403, "FORBIDDEN", "You cannot edit this task.");
   requireRule(input.expected_revision === Number(taskRow.revision_number) || input.expected_revision === taskRevision, 409, "STALE_REVISION", "This task changed. Refresh before editing.");
  requireRule(input.scope_type === task.scope_type && String(input.department_id ?? "") === String(task.department_id ?? ""), 422, "IMMUTABLE_SCOPE", "Task ownership scope cannot be changed by editing.");
- const state = emptyState(); state.employees = employeeDirectory;
- if (!state.employees.some(person => person.id === bootstrap.actor.id)) state.employees.push(bootstrap.actor);
+  const state = emptyState(); state.employees = employeeDirectory;
+  state.files = await loadReferenceFiles(db, bootstrap.actor);
+  if (!state.employees.some(person => person.id === bootstrap.actor.id)) state.employees.push(bootstrap.actor);
  state.tasks = [task];
  state.assignments = assignmentRows.map(row => ({ id: String(row.id), task_id: taskId, assignee_user_id: String(row.assignee_user_id), department_id_at_assignment: String(row.department_id_at_assignment), status: row.status as "ACTIVE" | "ENDED" }));
  const engine = new WorkEngine(state, bootstrap.actor, "assignor");
@@ -268,8 +276,9 @@ export async function liveAmendTask(taskId: string, raw: unknown, key: string, w
   const previouslyActiveUsers = new Set(assignmentRows.filter(row => row.status === "ACTIVE").map(row => String(row.assignee_user_id)));
   const requestedUsers = new Set(input.assignee_user_ids);
   const assignmentsChanged = previouslyActiveUsers.size !== requestedUsers.size || [...previouslyActiveUsers].some(id => !requestedUsers.has(id));
- const now = new Date().toISOString();
-  const revision = await db.create("pm_work_task_revision", { task_id: taskId, revision_number: updated.revision_number, changed_by: bootstrap.actor.id, change_reason: input.reason, snapshot: updated, changed_at: now });
+  const now = new Date().toISOString();
+   const revision = await db.create("pm_work_task_revision", { task_id: taskId, revision_number: updated.revision_number, changed_by: bootstrap.actor.id, change_reason: input.reason, snapshot: updated, changed_at: now });
+  await persistReferenceFiles(db, bootstrap.actor.id, taskId, String(revision.id), input.reference_file_ids, now);
  let recurrenceId = String(existingScheduleRow.id);
  if (scheduleChanged) {
   const schedule = updated.schedule;
@@ -421,20 +430,33 @@ export async function liveRead(path: string[], workspace: Workspace, period: Rea
 }
 
 export async function liveDownload(fileId: string, workspace: Workspace): Promise<Response> {
- const { actor } = await liveBootstrap();
- const match = /^submission:(\d+)$/.exec(fileId);
- requireRule(match, 404, "NOT_FOUND", "File not found.");
- const file = (await readRows<Record<string, unknown>>("pm_work_submission_file", ["id", "submission_id", "directus_file_id", "original_filename"], { id: { _eq: match[1] } }, 1))[0];
- requireRule(file, 404, "NOT_FOUND", "File not found.");
- const submission = (await readRows<{ occurrence_id: string | number }>("pm_work_submission", ["occurrence_id"], { id: { _eq: file.submission_id } }, 1))[0];
- requireRule(submission, 404, "NOT_FOUND", "File not found.");
- const reader = new LiveReader((collection, fields, filter, limit, page) => readRows<Record<string, unknown>>(collection, fields, filter, limit, page));
- const detail = await reader.detail(actor, workspace, String(submission.occurrence_id));
- requireRule(detail.files.some(candidate => candidate.id === fileId), 404, "NOT_FOUND", "File not found.");
- const base = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/+$/, "");
- const response = await fetch(`${base}/assets/${encodeURIComponent(String(file.directus_file_id))}`, { headers: { Authorization: `Bearer ${process.env.DIRECTUS_STATIC_TOKEN}` }, cache: "no-store", signal: AbortSignal.timeout(30000) });
- requireRule(response.ok && response.body, 502, "FILE_STORAGE_UNAVAILABLE", "Unable to read the authorized file.");
- return new Response(response.body, { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(String(file.original_filename))}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
+  const { actor } = await liveBootstrap();
+  let file: Record<string, unknown>;
+  if (/^submission:(\d+)$/.test(fileId)) {
+    const match = /^submission:(\d+)$/.exec(fileId)!;
+    file = (await readRows<Record<string, unknown>>("pm_work_submission_file", ["id", "submission_id", "directus_file_id", "original_filename", "mime_type"], { id: { _eq: match[1] } }, 1))[0];
+    requireRule(file, 404, "NOT_FOUND", "File not found.");
+    const submission = (await readRows<{ occurrence_id: string | number }>("pm_work_submission", ["occurrence_id"], { id: { _eq: file.submission_id } }, 1))[0];
+    requireRule(submission, 404, "NOT_FOUND", "File not found.");
+    const reader = new LiveReader((collection, fields, filter, limit, page) => readRows<Record<string, unknown>>(collection, fields, filter, limit, page));
+    const detail = await reader.detail(actor, workspace, String(submission.occurrence_id));
+    requireRule(detail.files.some(candidate => candidate.id === fileId), 404, "NOT_FOUND", "File not found.");
+  } else {
+    const match = /^reference:(\d+)$/.exec(fileId);
+    requireRule(match, 404, "NOT_FOUND", "File not found.");
+    file = (await readRows<Record<string, unknown>>("pm_work_task_reference_file", ["id", "task_id", "directus_file_id", "original_filename", "mime_type"], { id: { _eq: match[1] } }, 1))[0];
+    requireRule(file, 404, "NOT_FOUND", "File not found.");
+    const taskRow = (await readRows<{ id: unknown; scope_type: unknown; department_id: unknown; created_by: unknown; report_to_user_id: unknown }>("pm_work_task", ["id", "scope_type", "department_id", "created_by", "report_to_user_id"], { id: { _eq: file.task_id } }, 1))[0];
+    requireRule(taskRow, 404, "NOT_FOUND", "File not found.");
+    const task = { id: String(taskRow.id), scope_type: taskRow.scope_type as Task["scope_type"], department_id: taskRow.department_id == null ? null : String(taskRow.department_id), created_by: String(taskRow.created_by), report_to_user_id: String(taskRow.report_to_user_id) } as Task;
+    requireRule(canEdit(actor, task), 403, "FORBIDDEN", "You cannot read this file.");
+  }
+  const base = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/+$/, "");
+  const response = await fetch(`${base}/assets/${encodeURIComponent(String(file.directus_file_id))}`, { headers: { Authorization: `Bearer ${process.env.DIRECTUS_STATIC_TOKEN}` }, cache: "no-store", signal: AbortSignal.timeout(30000) });
+  requireRule(response.ok && response.body, 502, "FILE_STORAGE_UNAVAILABLE", "Unable to read the authorized file.");
+  const mime = typeof file.mime_type === "string" && file.mime_type ? file.mime_type : "application/octet-stream";
+  const isImage = mime.startsWith("image/");
+  return new Response(response.body, { headers: { "Content-Type": mime, "Content-Disposition": `${isImage ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(String(file.original_filename))}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
 }
 
 /** Do not replace this with non-atomic REST writes. Deployment is an explicit blocker. */
