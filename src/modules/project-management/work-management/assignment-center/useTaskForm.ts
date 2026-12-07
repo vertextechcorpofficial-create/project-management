@@ -14,7 +14,7 @@ export function useTaskForm({ task, bootstrap, api, onSaved }: {
 }) {
  const [title, setTitle] = useState(task?.title ?? ""); const [description, setDescription] = useState(task?.description ?? "");
  const [scope, setScope] = useState<"DEPARTMENT" | "GLOBAL">(task?.scope_type ?? "DEPARTMENT");
- const initialDepartment = task?.department_id ?? (bootstrap.actor.department_id || ((bootstrap.capabilities.global || bootstrap.actor.read_all_departments) ? bootstrap.employees.find(employee => employee.department_id)?.department_id : "") || "");
+  const initialDepartment = task ? (task.department_id ?? "") : (bootstrap.actor.department_id || ((bootstrap.capabilities.global || bootstrap.actor.read_all_departments) ? bootstrap.employees.find(employee => employee.department_id)?.department_id : "") || "");
  const [dept, setDept] = useState(initialDepartment);
  const [assignees, setAssignees] = useState<string[]>([]); const [personSearch, setPersonSearch] = useState("");
  const [originalAssignees, setOriginalAssignees] = useState<string[]>([]);
