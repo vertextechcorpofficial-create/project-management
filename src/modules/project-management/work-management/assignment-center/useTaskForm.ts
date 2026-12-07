@@ -2,12 +2,12 @@
 import { randomUUID } from "../shared/random-uuid";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { toast } from "sonner";
 import type { Assignment, Bootstrap, Frequency, Task, WorkFile } from "./types";
 import { localDate } from "./recurrence";
 import type { WorkApi } from "./workspace-types";
 import { assignmentAvailability } from "./availability";
 import { validateTaskTiming } from "./task-timing";
+import { workMutationError, workMutationSuccess } from "../toast-feedback";
 
 export function useTaskForm({ task, bootstrap, api, onSaved }: {
  task: Task | null; bootstrap: Bootstrap; api: WorkApi; onSaved: () => void;
@@ -34,15 +34,15 @@ export function useTaskForm({ task, bootstrap, api, onSaved }: {
   let active = true;
   api<Assignment[]>(`tasks/${task.id}/assignments`).then(assignments => {
    if (active) { const ids = assignments.filter(a => a.status === "ACTIVE").map(a => String(a.assignee_user_id)); setAssignees(ids); setOriginalAssignees(ids); setReady(true); }
-   }).catch(error => { if (active) toast.error("Assignments unavailable", { description: error instanceof Error ? error.message : String(error) }); });
+    }).catch(error => { if (active) workMutationError(error, "Assignments unavailable."); });
   return () => { active = false; };
  }, [api, task]);
  const people = bootstrap.employees.filter(employee => (scope === "GLOBAL" || employee.department_id === dept) && employee.name.toLowerCase().includes(personSearch.toLowerCase()));
  const save = async (event: FormEvent) => {
   event.preventDefault();
   const assignmentStatus = assignmentAvailability(bootstrap);
-  if (!assignmentStatus.canSave) { toast.error("Task cannot be saved", { description: assignmentStatus.reasons.join(" ") }); return; }
-    if (bootstrap.reference_uploads_enabled !== true && references.length) { toast.error("Reference uploads unavailable", { description: "Attachments are not enabled for this workspace." }); return; }
+   if (!assignmentStatus.canSave) { workMutationError(new Error(assignmentStatus.reasons.join(" ")), "Task cannot be saved."); return; }
+     if (bootstrap.reference_uploads_enabled !== true && references.length) { workMutationError(new Error("Attachments are not enabled for this workspace."), "Reference uploads unavailable."); return; }
   setBusy(true); setError("");
   try {
    // Validate before staging files or issuing any business write. This uses the
@@ -58,11 +58,11 @@ export function useTaskForm({ task, bootstrap, api, onSaved }: {
    };
    const body = JSON.stringify(payload);
    if (!request.current || request.current.body !== body) request.current = { key: randomUUID(), body };
-   await api(task ? `tasks/${task.id}` : "tasks", { method: task ? "PATCH" : "POST", headers: { "Idempotency-Key": request.current.key }, body });
-   request.current = null;
-    toast.success(task ? "Amendment saved" : "Task created", { description: task ? "The task changes were saved successfully." : "The task was created and assigned." });
+    await api(task ? `tasks/${task.id}` : "tasks", { method: task ? "PATCH" : "POST", headers: { "Idempotency-Key": request.current.key }, body });
+    request.current = null;
+    workMutationSuccess(task ? `tasks/${task.id}` : "tasks", task ? "PATCH" : "POST");
     onSaved();
-   } catch (error) { toast.error(task ? "Amendment failed" : "Task creation failed", { description: error instanceof Error ? error.message : "Unable to save task." }); }
+   } catch (error) { setError(error instanceof Error ? error.message : "Unable to save task."); workMutationError(error, "Unable to save task."); }
   finally { setBusy(false); }
  };
   return { title, setTitle, description, setDescription, scope, setScope, dept, setDept, assignees, originalAssignees, setAssignees, personSearch, setPersonSearch, report, setReport, priority, setPriority, frequency, setFrequency, start, setStart, end, setEnd, time, setTime, interval, setIntervalValue, unit, setUnit, weekdays, setWeekdays, monthday, setMonthday, monthEnd, setMonthEnd, availability, setAvailability, references, setReferences, reason, setReason, error, busy, ready, people, save };

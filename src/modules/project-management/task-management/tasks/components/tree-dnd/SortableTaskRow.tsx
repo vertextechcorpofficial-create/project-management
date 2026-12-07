@@ -32,16 +32,11 @@ export function SortableTaskRow({ node, ...rowProps }: SortableTaskRowProps) {
     // The dragged row keeps its slot; everything under it leaves the list with it.
     if (!isGhost && hiddenIds.has(node.id)) return null;
 
-    const dragHandle = (
+    const dragHandle = isReorderDisabled ? undefined : (
         <GripVertical
             aria-hidden="true"
             data-slot="task-tree-drag-handle"
-            className={cn(
-                "size-3.5 text-muted-foreground/60 transition-colors",
-                isReorderDisabled
-                    ? "opacity-30"
-                    : "group-hover/row:text-muted-foreground group-focus-within/row:text-muted-foreground",
-            )}
+            className="size-3.5 text-muted-foreground/60 transition-colors group-hover/row:text-muted-foreground group-focus-within/row:text-muted-foreground"
         />
     );
 

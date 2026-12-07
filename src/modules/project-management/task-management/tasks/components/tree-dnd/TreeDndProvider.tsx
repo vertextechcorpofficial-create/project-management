@@ -311,7 +311,17 @@ export function TreeDndProvider({
              * projected level's indent inside the title cell, so the line's start reads as the depth.
              */
             const listRect = container.getBoundingClientRect();
-            const anchorBottom = index === 0 ? 0 : (rects[index - 1]?.bottom ?? 0) - listRect.top;
+            const tbodyTop = container.querySelector("tbody")?.getBoundingClientRect().top;
+            const topAnchor =
+                tbodyTop !== undefined
+                    ? tbodyTop - listRect.top
+                    : rects[0] !== undefined
+                      ? rects[0].top - listRect.top
+                      : 0;
+            const anchorBottom =
+                index === 0
+                    ? topAnchor
+                    : (rects[index - 1]?.bottom ?? topAnchor) - listRect.top;
             const titleCell = container.querySelector<HTMLElement>(
                 `tr[data-task-id="${gesture.id}"] [data-slot="task-title-cell"]`,
             );
