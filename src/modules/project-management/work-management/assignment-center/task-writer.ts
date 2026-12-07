@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { emptyState, WorkEngine } from "./engine";
 import { requireRule, WorkError } from "./policies";
 import { TaskInput } from "./schemas";
-import type { Employee } from "./types";
+import type { Employee, WorkFile } from "./types";
 import type { DatabaseRow, WorkDatabase } from "./directus-client";
 
 export interface TaskSaveResult { id: string; assignment_count: number; occurrence_count: number; persistence: "directus"; atomic: false }
@@ -11,15 +11,37 @@ const rowId = (row: DatabaseRow) => {
  return String(row.id);
 };
 
+export async function persistReferenceFiles(db: WorkDatabase, actorId: string, taskId: string, revisionId: string, referenceIds: string[], now: string) {
+  const stagedIds = referenceIds.filter(fileId => /^\d+$/.test(fileId));
+  const existingIds = referenceIds.map(fileId => /^reference:(\d+)$/.exec(fileId)?.[1]).filter((fileId): fileId is string => !!fileId);
+  requireRule(stagedIds.length + existingIds.length === referenceIds.length, 422, "INVALID_UPLOAD", "Reference attachment identifiers are invalid.");
+  const [staged, existing] = await Promise.all([
+    stagedIds.length ? db.read("pm_work_staged_upload", ["id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "sha256"], { id: { _in: stagedIds }, owner_id: { _eq: actorId }, state: { _eq: "VERIFIED" } }, stagedIds.length) : Promise.resolve([]),
+    existingIds.length ? db.read("pm_work_task_reference_file", ["id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "sha256", "added_by"], { id: { _in: existingIds }, task_id: { _eq: taskId } }, existingIds.length) : Promise.resolve([]),
+  ]);
+  requireRule(staged.length === new Set(stagedIds).size, 422, "INVALID_UPLOAD", "A reference attachment is missing, expired, already claimed, or belongs to another account.");
+  requireRule(existing.length === new Set(existingIds).size, 404, "REFERENCE_NOT_FOUND", "A reference attachment no longer exists on this task.");
+  const created: DatabaseRow[] = [];
+  for (const source of [...existing, ...staged]) {
+    created.push(await db.create("pm_work_task_reference_file", {
+      task_id: taskId, task_revision_id: revisionId, directus_file_id: source.directus_file_id,
+      original_filename: source.original_filename, mime_type: source.mime_type, size_bytes: source.size_bytes,
+      sha256: String(source.sha256 ?? ""), added_by: source.added_by ?? actorId, created_at: now,
+    }));
+  }
+  for (const stagedFile of staged) await db.update("pm_work_staged_upload", String(stagedFile.id), { state: "CLAIMED", claimed_at: now });
+  return created;
+}
+
 /** Directus REST writer; compensating cleanup is best-effort, not a database transaction. */
 export class TaskWriter {
   constructor(private db: WorkDatabase, private now = new Date().toISOString()) {}
-  async save(actor: Employee, employees: Employee[], raw: unknown, key: string): Promise<TaskSaveResult> {
+  async save(actor: Employee, employees: Employee[], files: WorkFile[], raw: unknown, key: string): Promise<TaskSaveResult> {
   requireRule(/^[A-Za-z0-9:_-]{8,128}$/.test(key), 422, "IDEMPOTENCY_REQUIRED", "Provide a valid idempotency key.");
   const input = TaskInput.parse(raw);
-    requireRule(!input.reference_file_ids.length, 422, "REFERENCE_FILES_UNAVAILABLE", "Reference attachments are not currently available.");
   for (const userId of input.assignee_user_ids) requireRule(employees.find(e => e.id === userId)?.department_id, 422, "ASSIGNEE_DEPARTMENT_REQUIRED", "Each assignee needs an existing department before work can be assigned.");
   const state = emptyState(); state.employees = employees;
+  state.files = files;
   const engine = new WorkEngine(state, actor, "assignor", this.now);
   const task = engine.create(input, key); // Authorization and full validation happen before writes.
     requireRule(state.occurrences.length <= 1000, 422, "OCCURRENCE_LIMIT", "This schedule creates too many obligations. Shorten the schedule or select fewer employees.");
@@ -59,8 +81,10 @@ export class TaskWriter {
    });
    taskId = rowId(taskRow);
    const snapshot = { ...task, id: taskId, description: String(taskRow.description ?? task.description) };
-    const revision = await one("pm_work_task_revision", { task_id: taskId, revision_number: 1, changed_by: actor.id, change_reason: "Initial task creation", snapshot, changed_at: this.now });
-   const s = task.schedule;
+     const revision = await one("pm_work_task_revision", { task_id: taskId, revision_number: 1, changed_by: actor.id, change_reason: "Initial task creation", snapshot, changed_at: this.now });
+    const referenceRows = await persistReferenceFiles(this.db, actor.id, taskId, rowId(revision), input.reference_file_ids, this.now);
+    journal.push({ collection: "pm_work_task_reference_file", ids: referenceRows.map(rowId) });
+    const s = task.schedule;
    const recurrence = await one("pm_work_recurrence", {
     task_id: taskId, schedule_version: 1, frequency: s.frequency, interval_value: s.interval_value,
     interval_unit: s.frequency === "CUSTOM" ? s.interval_unit : null, days_of_week: s.days_of_week,
