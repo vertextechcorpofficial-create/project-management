@@ -75,10 +75,13 @@ export function WorkWorkspace({ definition, account }: { definition: WorkspaceDe
  const wantsDirectory = definition.views.includes("By Employee");
  const queryKey = `${workspace}|${view}|${from}|${to}|${page}|${employee}`;
  const stale = loading && loadedKey !== queryKey;
- const api = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
-  const response = await fetch(`${BASE}/${path}${path.includes("?") ? "&" : "?"}workspace=${workspace}`, { cache: "no-store", ...init, headers: { ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...init?.headers } });
+  const assignmentScope = workspace === "assignor" ? definition.globalAssignment ? "GLOBAL" : "DEPARTMENT" : undefined;
+  const api = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
+   const separator = path.includes("?") ? "&" : "?";
+   const scopeQuery = assignmentScope ? `&scope=${assignmentScope}` : "";
+   const response = await fetch(`${BASE}/${path}${separator}workspace=${workspace}${scopeQuery}`, { cache: "no-store", ...init, headers: { ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...init?.headers } });
   const body = await response.json(); if (!response.ok) throw new Error(body.message ?? "Request failed"); return body.data as T;
- }, [workspace]);
+  }, [assignmentScope, workspace]);
  const refresh = useCallback(() => setVersion(v => v + 1), []);
  useEffect(() => {
   let active = true; setLoading(true); setError("");
