@@ -66,7 +66,8 @@ export function WorkWorkspace({ definition, account }: { definition: WorkspaceDe
   const bootstrapCache = useRef<Bootstrap | null>(null);
  const directoryCache = useRef<Employee[] | null>(null);
  const [selected, setSelected] = useState<string | null>(null); const [day, setDay] = useState<string | null>(null);
- const [form, setForm] = useState<Task | "new" | null>(null);
+  const [form, setForm] = useState<Task | "new" | null>(null);
+  const [formFiles, setFormFiles] = useState<{ id: string; name: string; mime: string; url: string }[]>([]);
  const [version, setVersion] = useState(0);
  const anchor = new Date(`${date}T12:00:00`);
  const from = format(calendarMode === "Month" ? startOfMonth(anchor) : calendarMode === "Week" ? startOfWeek(anchor, { weekStartsOn: 1 }) : anchor, "yyyy-MM-dd");
@@ -75,10 +76,13 @@ export function WorkWorkspace({ definition, account }: { definition: WorkspaceDe
  const wantsDirectory = definition.views.includes("By Employee");
  const queryKey = `${workspace}|${view}|${from}|${to}|${page}|${employee}`;
  const stale = loading && loadedKey !== queryKey;
- const api = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
-  const response = await fetch(`${BASE}/${path}${path.includes("?") ? "&" : "?"}workspace=${workspace}`, { cache: "no-store", ...init, headers: { ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...init?.headers } });
+  const assignmentScope = workspace === "assignor" ? definition.globalAssignment ? "GLOBAL" : "DEPARTMENT" : undefined;
+  const api = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
+   const separator = path.includes("?") ? "&" : "?";
+   const scopeQuery = assignmentScope ? `&scope=${assignmentScope}` : "";
+   const response = await fetch(`${BASE}/${path}${separator}workspace=${workspace}${scopeQuery}`, { cache: "no-store", ...init, headers: { ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...init?.headers } });
   const body = await response.json(); if (!response.ok) throw new Error(body.message ?? "Request failed"); return body.data as T;
- }, [workspace]);
+  }, [assignmentScope, workspace]);
  const refresh = useCallback(() => setVersion(v => v + 1), []);
  useEffect(() => {
   let active = true; setLoading(true); setError("");
@@ -166,8 +170,8 @@ export function WorkWorkspace({ definition, account }: { definition: WorkspaceDe
     </CardContent></Card>}</>
  </main>
  <Dialog open={!!day} onOpenChange={open => { if (!open) setDay(null); }}><DialogContent className="max-h-[85vh] overflow-auto"><DialogHeader><DialogTitle>Due on {day}</DialogTitle><DialogDescription>Individual employee obligations for the selected day.</DialogDescription></DialogHeader><ObligationList rows={filtered.filter(o => localDate(o.due_at) === day)} onOpen={id => { setDay(null); setSelected(id); }} /></DialogContent></Dialog>
- {selected && <DetailPanel id={selected} api={api} workspace={workspace} employees={bootstrap?.employees ?? []} onClose={() => setSelected(null)} onChanged={refresh} onEdit={task => { setSelected(null); setForm(task); }} />}
-  {form && bootstrap && <TaskForm task={form === "new" ? null : form} bootstrap={bootstrap} api={api} globalAssignment={definition.globalAssignment} onClose={() => setForm(null)} onSaved={() => { setForm(null); refresh(); }} />}
+  {selected && <DetailPanel id={selected} api={api} workspace={workspace} employees={bootstrap?.employees ?? []} onClose={() => setSelected(null)} onChanged={refresh} onEdit={(task, files) => { setSelected(null); setForm(task); setFormFiles(files); }} />}
+   {form && bootstrap && <TaskForm task={form === "new" ? null : form} existingFiles={form === "new" ? [] : formFiles} bootstrap={bootstrap} api={api} globalAssignment={definition.globalAssignment} onClose={() => { setForm(null); setFormFiles([]); }} onSaved={() => { setForm(null); setFormFiles([]); refresh(); }} />}
  </div>;
 }
 
@@ -179,8 +183,22 @@ function ListSkeleton() {
  return <div role="status" aria-live="polite" className="space-y-2">{Array.from({ length: 6 }, (_, index) => <div key={index} className="flex h-14 items-center justify-between rounded-md border bg-muted/40 px-3"><div className="space-y-2"><div className="h-3 w-40 animate-pulse rounded bg-muted-foreground/20" /><div className="h-2.5 w-24 animate-pulse rounded bg-muted-foreground/15" /></div><div className="h-5 w-16 animate-pulse rounded bg-muted-foreground/20" /></div>)}<span className="sr-only">Loading obligations…</span></div>;
 }
 
+function ReferencePreviews({ detail, workspace }: { detail: Detail; workspace: Workspace }) {
+ const files = detail.files.filter(file => file.id.startsWith("reference:") || detail.task_revision.reference_file_ids.includes(file.id));
+ if (!files.length) return null;
+ return <section className="space-y-3"><h3 className="text-sm font-medium">Attachment previews</h3><div className="grid gap-3 sm:grid-cols-2">{files.map(file => <ReferencePreviewCard key={file.id} file={file} workspace={workspace} />)}</div></section>;
+}
+
+function ReferencePreviewCard({ file, workspace }: { file: Detail["files"][number]; workspace: Workspace }) {
+ const [open, setOpen] = useState(false);
+ const url = `${BASE}/files/${file.id}/download?workspace=${workspace}`;
+ const isImage = String(file.mime).startsWith("image/");
+ const isPdf = file.mime === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+ return <><button type="button" className="block w-full overflow-hidden rounded-lg border bg-muted/20 text-left hover:border-primary focus-visible:outline-2" onClick={() => setOpen(true)} aria-label={`Preview ${file.name}`}><div className="flex h-44 items-center justify-center bg-slate-700/10">{isImage ? <Image src={url} alt={file.name} width={320} height={180} unoptimized className="h-full w-full object-contain" /> : <span className="px-3 text-center text-sm text-muted-foreground">{isPdf ? "PDF · Click to preview" : `${file.mime || "File"} · Click to preview`}</span>}</div><p className="truncate border-t px-3 py-2 text-xs" title={file.name}>{file.name}</p></button><Dialog open={open} onOpenChange={setOpen}><DialogContent className="flex h-[85vh] max-w-5xl flex-col"><DialogHeader><DialogTitle>{file.name}</DialogTitle><DialogDescription>Attachment preview</DialogDescription></DialogHeader>{isImage ? <div className="min-h-0 flex-1 rounded bg-slate-700/10"><Image src={url} alt={file.name} width={1200} height={800} unoptimized className="h-full w-full object-contain" /></div> : <iframe title={`Preview of ${file.name}`} src={url} className="min-h-0 flex-1 rounded border" />}</DialogContent></Dialog></>;
+}
+
 type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
-function DetailPanel({ id, api, workspace, employees, onClose, onChanged, onEdit }: { id: string; api: Api; workspace: Workspace; employees: Employee[]; onClose: () => void; onChanged: () => void; onEdit: (task: Task) => void }) {
+function DetailPanel({ id, api, workspace, employees, onClose, onChanged, onEdit }: { id: string; api: Api; workspace: Workspace; employees: Employee[]; onClose: () => void; onChanged: () => void; onEdit: (task: Task, files: { id: string; name: string; mime: string; url: string }[]) => void }) {
  const [detail, setDetail] = useState<Detail | null>(null); const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
  const [comment, setComment] = useState(""); const [tab, setTab] = useState("Summary");
  const [action, setAction] = useState(""); const [actionReason, setActionReason] = useState(""); const [deadline, setDeadline] = useState(""); const [changed, setChanged] = useState(false);
@@ -208,8 +226,9 @@ function DetailPanel({ id, api, workspace, employees, onClose, onChanged, onEdit
   {tab === "Summary" && <><dl className="grid grid-cols-2 gap-3 text-sm">{[["Assignee", detail.assignee.name], ["Created by", name(detail.task_revision.created_by)], ["Report to", name(detail.task_revision.report_to_user_id)], ["Original due", dateTime(detail.original_due_at)], ["Effective due", dateTime(detail.due_at)], ["Available from", dateTime(detail.available_at)]].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1">{value}</dd></div>)}</dl><section><h3 className="mb-2 text-sm font-medium">Instructions · revision {detail.task_revision.revision_number}</h3><p className="whitespace-pre-wrap text-sm">{detail.task_revision.description}</p></section>{detail.task_revision.reference_file_ids.length > 0 && <section><h3 className="text-sm font-medium">Reference attachments</h3>{detail.files.filter(file => detail.task_revision.reference_file_ids.includes(file.id)).map(file => { const isImage = String(file.mime).startsWith("image/"); const url = `${BASE}/files/${file.id}/download?workspace=${workspace}`; return <div key={file.id} className="flex flex-col items-start gap-1">{isImage ? <Image src={url} alt={file.name} width={240} height={160} unoptimized className="max-w-[240px] max-h-[160px] rounded-lg border object-contain" /> : <a href={url} target="_blank" rel="noopener noreferrer" className="text-sm text-primary underline">{file.name}</a>}<span className="text-xs text-muted-foreground truncate max-w-[220px]">{file.name}</span></div>; })}</section>}
   {detail.can_submit && <SubmissionBin detail={detail} controller={submission} busy={busy} changed={changed} />}
   {workspace === "my-tasks" && !detail.can_submit && !detail.first_submission_id && detail.status !== "CANCELLED" && <p className="rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground">The submission bin becomes available when this obligation reaches its “Available from” time.</p>}
- {detail.can_edit && <div className="flex flex-wrap gap-2">
-  <Button variant="outline" className="border-sky-500/50 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300" onClick={() => onEdit(detail.task)}><Pencil className="mr-2 size-4" />Edit task</Button>
+  <ReferencePreviews detail={detail} workspace={workspace} />
+  {detail.can_edit && <div className="flex flex-wrap gap-2">
+  <Button variant="outline" className="border-sky-500/50 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300" onClick={() => onEdit(detail.task, detail.files.filter(file => file.id.startsWith("reference:")).map(file => ({ id: file.id, name: file.name, mime: file.mime, url: `${BASE}/files/${file.id}/download?workspace=${workspace}` })))}><Pencil className="mr-2 size-4" />Edit task</Button>
   <Button variant="outline" className="border-blue-500/50 text-blue-700 hover:bg-blue-500/10 dark:text-blue-300" onClick={() => { setAction("deadline"); setActionReason(""); }}><CalendarClock className="mr-2 size-4" />Change deadline</Button>
   <Button variant="outline" className="border-red-500/50 text-red-700 hover:bg-red-500/10 dark:text-red-300" onClick={() => { setCancelTargets([]); setCancelTargetId(""); setAction("cancel-occurrence"); setActionReason(""); }}><CircleX className="mr-2 size-4" />Cancel this occurrence</Button>
   {detail.task.lifecycle_status === "PAUSED" ? <Button variant="outline" className="border-emerald-500/50 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300" onClick={() => { setAction("resume"); setActionReason(""); }}><PauseCircle className="mr-2 size-4" />Reactivate task</Button> : <Button variant="outline" className="border-amber-500/50 text-amber-800 hover:bg-amber-500/10 dark:text-amber-300" onClick={() => { setAction("pause"); setActionReason(""); }}><PauseCircle className="mr-2 size-4" />Deactivate task</Button>}

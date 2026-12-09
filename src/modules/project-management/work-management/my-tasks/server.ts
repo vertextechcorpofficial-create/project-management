@@ -206,19 +206,29 @@ export async function liveRead(path: string[], workspace: Workspace, period: Rea
 
 export async function liveDownload(fileId: string, workspace: Workspace): Promise<Response> {
  const { actor } = await liveBootstrap();
- const match = /^submission:(\d+)$/.exec(fileId);
- requireRule(match, 404, "NOT_FOUND", "File not found.");
- const file = (await readRows<Record<string, unknown>>("pm_work_submission_file", ["id", "submission_id", "directus_file_id", "original_filename"], { id: { _eq: match[1] } }, 1))[0];
- requireRule(file, 404, "NOT_FOUND", "File not found.");
- const submission = (await readRows<{ occurrence_id: string | number }>("pm_work_submission", ["occurrence_id"], { id: { _eq: file.submission_id } }, 1))[0];
- requireRule(submission, 404, "NOT_FOUND", "File not found.");
- const reader = new LiveReader((collection, fields, filter, limit, page) => readRows<Record<string, unknown>>(collection, fields, filter, limit, page));
- const detail = await reader.detail(actor, workspace, String(submission.occurrence_id));
- requireRule(detail.files.some(candidate => candidate.id === fileId), 404, "NOT_FOUND", "File not found.");
+ let file: Record<string, unknown>;
+ if (/^submission:(\d+)$/.test(fileId)) {
+  const match = /^submission:(\d+)$/.exec(fileId)!;
+  file = (await readRows<Record<string, unknown>>("pm_work_submission_file", ["id", "submission_id", "directus_file_id", "original_filename", "mime_type"], { id: { _eq: match[1] } }, 1))[0];
+  requireRule(file, 404, "NOT_FOUND", "File not found.");
+  const submission = (await readRows<{ occurrence_id: string | number }>("pm_work_submission", ["occurrence_id"], { id: { _eq: file.submission_id } }, 1))[0];
+  requireRule(submission, 404, "NOT_FOUND", "File not found.");
+  const reader = new LiveReader((collection, fields, filter, limit, page) => readRows<Record<string, unknown>>(collection, fields, filter, limit, page));
+  const detail = await reader.detail(actor, workspace, String(submission.occurrence_id));
+  requireRule(detail.files.some(candidate => candidate.id === fileId), 404, "NOT_FOUND", "File not found.");
+ } else {
+  const match = /^reference:(\d+)$/.exec(fileId);
+  requireRule(match, 404, "NOT_FOUND", "File not found.");
+  file = (await readRows<Record<string, unknown>>("pm_work_task_reference_file", ["id", "directus_file_id", "original_filename", "mime_type", "task_id", "task_revision_id"], { id: { _eq: match[1] } }, 1))[0];
+  requireRule(file, 404, "NOT_FOUND", "File not found.");
+  const assignment = (await readRows<Record<string, unknown>>("pm_work_assignment", ["id"], { task_id: { _eq: file.task_id }, assignee_user_id: { _eq: actor.id }, status: { _eq: "ACTIVE" } }, 1))[0];
+  requireRule(assignment, 404, "NOT_FOUND", "File not found.");
+ }
  const base = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/+$/, "");
  const response = await fetch(`${base}/assets/${encodeURIComponent(String(file.directus_file_id))}`, { headers: { Authorization: `Bearer ${process.env.DIRECTUS_STATIC_TOKEN}` }, cache: "no-store", signal: AbortSignal.timeout(30000) });
  requireRule(response.ok && response.body, 502, "FILE_STORAGE_UNAVAILABLE", "Unable to read the authorized file.");
- return new Response(response.body, { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(String(file.original_filename))}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
+ const mime = typeof file.mime_type === "string" && file.mime_type ? file.mime_type : "application/octet-stream";
+ return new Response(response.body, { headers: { "Content-Type": mime, "Content-Disposition": `${mime.startsWith("image/") || mime === "application/pdf" ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(String(file.original_filename))}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
 }
 
 /** Do not replace this with non-atomic REST writes. Deployment is an explicit blocker. */

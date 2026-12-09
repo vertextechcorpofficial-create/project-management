@@ -87,7 +87,7 @@ function workDatabase() {
 }
 
 async function loadReferenceFiles(database: WorkDatabase, actor: Employee): Promise<WorkFile[]> {
-  const rows = await database.read("pm_work_staged_upload", ["id", "owner_id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "sha256", "expires_at"], { owner_id: { _eq: actor.id }, state: { _eq: "VERIFIED" } }, 250);
+  const rows = await database.read("pm_work_staged_upload", ["id", "owner_id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "expires_at"], { owner_id: { _eq: actor.id }, state: { _eq: "VERIFIED" } }, 250);
   const now = Date.now();
   return rows.map(row => { const expiresAt = parseUtcTimestamp(String(row.expires_at)); return { id: String(row.id), owner_id: String(row.owner_id), name: String(row.original_filename), mime: String(row.mime_type), size: Number(row.size_bytes ?? 0), sha256: String(row.sha256 ?? ""), expires_at: Number.isFinite(expiresAt) ? new Date(expiresAt).toISOString() : "", state: "VERIFIED" as const, bytes: "" }; }).filter(file => file.expires_at && parseUtcTimestamp(file.expires_at) > now);
 }
@@ -250,7 +250,7 @@ export async function liveAmendTask(taskId: string, raw: unknown, key: string, w
   db.read("pm_work_recurrence", ["id", "schedule_version", "frequency", "interval_value", "interval_unit", "days_of_week", "day_of_month", "month_end_policy", "due_local_time", "timezone", "start_date", "end_date", "until_count"], { task_id: { _eq: taskId } }, 100),
   db.read("pm_work_assignment", ["id", "task_id", "assignee_user_id", "department_id_at_assignment", "status"], { task_id: { _eq: taskId } }, 500),
   new LiveReader((collection, fields, filter, limit, page) => db.read(collection, fields, filter, limit, page)).directory(bootstrap.actor, "assignor"),
-  db.read("pm_work_task_revision", ["revision_number"], { task_id: { _eq: taskId } }, 500),
+   db.read("pm_work_task_revision", ["id", "revision_number"], { task_id: { _eq: taskId } }, 500),
  ]);
  requireRule(taskRow, 404, "NOT_FOUND", "Task not found.");
  const existingScheduleRow = recurrenceRows.sort((a, b) => Number(b.schedule_version) - Number(a.schedule_version))[0];
@@ -259,7 +259,12 @@ export async function liveAmendTask(taskId: string, raw: unknown, key: string, w
  const oldSchedule: Schedule = { frequency: existingScheduleRow.frequency as Schedule["frequency"], interval_value: Number(existingScheduleRow.interval_value), interval_unit: existingScheduleRow.interval_unit as Schedule["interval_unit"] ?? undefined, days_of_week: Array.isArray(weekdays) ? weekdays : [], day_of_month: existingScheduleRow.day_of_month == null ? undefined : Number(existingScheduleRow.day_of_month), month_end_policy: existingScheduleRow.month_end_policy as Schedule["month_end_policy"], due_local_time: String(existingScheduleRow.due_local_time), timezone: String(existingScheduleRow.timezone), start_date: String(existingScheduleRow.start_date).slice(0, 10), end_date: existingScheduleRow.end_date ? String(existingScheduleRow.end_date).slice(0, 10) : undefined, until_count: existingScheduleRow.until_count ? Number(existingScheduleRow.until_count) : undefined };
  const taskRevision = Math.max(Number(taskRow.revision_number), ...priorRevisions.map(row => Number(row.revision_number) || 0));
  const task: Task = { id: taskId, title: String(taskRow.title), description: String(taskRow.description), scope_type: taskRow.scope_type as Task["scope_type"], department_id: taskRow.department_id == null ? null : String(taskRow.department_id), created_by: String(taskRow.created_by), report_to_user_id: String(taskRow.report_to_user_id), priority: taskRow.priority as Task["priority"], availability_start_at: parseUtcTimestamp(String(taskRow.availability_start_at)) ? new Date(parseUtcTimestamp(String(taskRow.availability_start_at))).toISOString() : String(taskRow.availability_start_at), schedule: oldSchedule, schedule_version: Number(existingScheduleRow.schedule_version), schedule_effective_at: String(taskRow.availability_start_at), revision_number: taskRevision, lifecycle_status: taskRow.lifecycle_status as Task["lifecycle_status"], created_at: String(taskRow.created_at), reference_file_ids: [] };
- requireRule(canEdit(bootstrap.actor, task), 403, "FORBIDDEN", "You cannot edit this task.");
+  requireRule(canEdit(bootstrap.actor, task), 403, "FORBIDDEN", "You cannot edit this task.");
+  const currentRevision = priorRevisions.find(row => Number(row.revision_number) === taskRevision);
+  if (currentRevision) {
+   const references = await db.read("pm_work_task_reference_file", ["id"], { task_id: { _eq: taskId }, task_revision_id: { _eq: currentRevision.id } }, 250);
+   task.reference_file_ids = references.map(row => `reference:${row.id}`);
+  }
   requireRule(input.expected_revision === Number(taskRow.revision_number) || input.expected_revision === taskRevision, 409, "STALE_REVISION", "This task changed. Refresh before editing.");
  requireRule(input.scope_type === task.scope_type && String(input.department_id ?? "") === String(task.department_id ?? ""), 422, "IMMUTABLE_SCOPE", "Task ownership scope cannot be changed by editing.");
   const state = emptyState(); state.employees = employeeDirectory;
@@ -278,7 +283,9 @@ export async function liveAmendTask(taskId: string, raw: unknown, key: string, w
   const assignmentsChanged = previouslyActiveUsers.size !== requestedUsers.size || [...previouslyActiveUsers].some(id => !requestedUsers.has(id));
   const now = new Date().toISOString();
    const revision = await db.create("pm_work_task_revision", { task_id: taskId, revision_number: updated.revision_number, changed_by: bootstrap.actor.id, change_reason: input.reason, snapshot: updated, changed_at: now });
-  await persistReferenceFiles(db, bootstrap.actor.id, taskId, String(revision.id), input.reference_file_ids, now);
+   const referenceRows = await persistReferenceFiles(db, bootstrap.actor.id, taskId, String(revision.id), input.reference_file_ids, now);
+   updated.reference_file_ids = referenceRows.map(row => `reference:${row.id}`);
+   await db.update("pm_work_task_revision", String(revision.id), { snapshot: updated });
  let recurrenceId = String(existingScheduleRow.id);
  if (scheduleChanged) {
   const schedule = updated.schedule;
@@ -338,9 +345,9 @@ export async function liveTaskLifecycle(taskId: string, action: string, raw: unk
  requireRule(Number.isSafeInteger(body.expected_revision) && Number(body.expected_revision) > 0, 422, "REVISION_REQUIRED", "Refresh this task before making a change.");
  requireRule(["pause", "resume", "cancel", "archive"].includes(action), 404, "NOT_FOUND", "Task action not found.");
  const db = workDatabase();
- const taskRow = (await db.read("pm_work_task", ["id", "title", "scope_type", "department_id", "lifecycle_status", "revision_number"], { id: { _eq: taskId } }, 1))[0];
+  const taskRow = (await db.read("pm_work_task", ["id", "title", "scope_type", "department_id", "created_by", "lifecycle_status", "revision_number"], { id: { _eq: taskId } }, 1))[0];
  requireRule(taskRow, 404, "NOT_FOUND", "Task not found.");
- const task: Task = { id: taskId, title: String(taskRow.title), description: "", scope_type: taskRow.scope_type as Task["scope_type"], department_id: taskRow.department_id == null ? null : String(taskRow.department_id), created_by: bootstrap.actor.id, report_to_user_id: bootstrap.actor.id, priority: "NORMAL", availability_start_at: new Date(0).toISOString(), schedule: { frequency: "ONCE", interval_value: 1, days_of_week: [], month_end_policy: "CLAMP_TO_LAST_DAY", due_local_time: "00:00", timezone: "Asia/Manila", start_date: "1970-01-01" }, schedule_version: 1, schedule_effective_at: new Date(0).toISOString(), revision_number: Number(taskRow.revision_number), lifecycle_status: taskRow.lifecycle_status as Task["lifecycle_status"], created_at: new Date(0).toISOString(), reference_file_ids: [] };
+  const task: Task = { id: taskId, title: String(taskRow.title), description: "", scope_type: taskRow.scope_type as Task["scope_type"], department_id: taskRow.department_id == null ? null : String(taskRow.department_id), created_by: String(taskRow.created_by), report_to_user_id: "", priority: "NORMAL", availability_start_at: new Date(0).toISOString(), schedule: { frequency: "ONCE", interval_value: 1, days_of_week: [], month_end_policy: "CLAMP_TO_LAST_DAY", due_local_time: "00:00", timezone: "Asia/Manila", start_date: "1970-01-01" }, schedule_version: 1, schedule_effective_at: new Date(0).toISOString(), revision_number: Number(taskRow.revision_number), lifecycle_status: taskRow.lifecycle_status as Task["lifecycle_status"], created_at: new Date(0).toISOString(), reference_file_ids: [] };
  requireRule(canEdit(bootstrap.actor, task), 403, "FORBIDDEN", "You cannot manage this task.");
  requireRule(Number(body.expected_revision) === task.revision_number, 409, "STALE_REVISION", "This task changed. Refresh before trying again.");
  const nextStatus = action === "pause" ? "PAUSED" : action === "resume" ? "ACTIVE" : "CANCELLED";
@@ -359,13 +366,14 @@ export async function liveTaskLifecycle(taskId: string, action: string, raw: unk
  return { task_id: taskId, lifecycle_status: nextStatus, revision_number: task.revision_number + 1, notified: assignments.length };
 }
 
-export async function liveRead(path: string[], workspace: Workspace, period: ReadPeriod): Promise<unknown> {
+export async function liveRead(path: string[], workspace: Workspace, period: ReadPeriod, scope?: "GLOBAL" | "DEPARTMENT"): Promise<unknown> {
  const { actor } = await liveBootstrap();
  const route = path.join("/");
   if (path[0] === "occurrences" && /^\d+$/.test(path[1] ?? "")) {
    if (path[2] === "cancel-targets") return liveOccurrenceCancelTargets(path[1], workspace);
    const reader = new LiveReader((collection, fields, filter, limit, page) => readRows<Record<string, unknown>>(collection, fields, filter, limit, page));
-  const detail = await reader.detail(actor, workspace, path[1]);
+   const detail = await reader.detail(actor, workspace, path[1]);
+   requireRule(!scope || detail.task.scope_type === scope, 404, "NOT_FOUND", "Task not found.");
   if (path[2] === "submissions") return detail.submissions;
   if (path[2] === "audit-events") return detail.events;
   requireRule(path.length === 2, 404, "NOT_FOUND", "Endpoint not found.");
@@ -382,7 +390,7 @@ export async function liveRead(path: string[], workspace: Workspace, period: Rea
    const taskIds = [...new Set(assignments.map(row => String(row.task_id)))];
    if (!taskIds.length) return { items: [], total: 0 };
    const [tasks, occurrences, users] = await Promise.all([
-    readRows<Record<string, unknown>>("pm_work_task", ["id", "title", "scope_type", "priority", "lifecycle_status", "created_at", "department_id"], { id: { _in: taskIds } }, 5000),
+     readRows<Record<string, unknown>>("pm_work_task", ["id", "title", "scope_type", "priority", "lifecycle_status", "created_at", "department_id", "created_by"], { id: { _in: taskIds }, created_by: { _eq: actor.id }, ...(scope ? { scope_type: { _eq: scope } } : {}) }, 5000),
     readRows<Record<string, unknown>>("pm_work_occurrence", ["id", "task_id", "first_submission_id", "status"], { task_id: { _in: taskIds } }, 5000),
     readRows<Record<string, unknown>>("user", ["user_id", "user_fname", "user_lname", "is_deleted"], { user_id: { _in: [...new Set(assignments.map(row => String(row.assignee_user_id)))] } }, 5000),
    ]);
@@ -397,9 +405,9 @@ export async function liveRead(path: string[], workspace: Workspace, period: Rea
    return { items, total: items.length };
   }
   if (path[0] === "tasks" && /^\d+$/.test(path[1] ?? "") && path[2] === "assignments") {
-  const taskRow = (await readRows<Record<string, unknown>>("pm_work_task", ["id", "scope_type", "department_id"], { id: { _eq: path[1] } }, 1))[0];
+   const taskRow = (await readRows<Record<string, unknown>>("pm_work_task", ["id", "scope_type", "department_id", "created_by"], { id: { _eq: path[1] } }, 1))[0];
   requireRule(taskRow, 404, "NOT_FOUND", "Task not found.");
-  requireRule(canEdit(actor, { scope_type: taskRow.scope_type, department_id: taskRow.department_id === null ? null : String(taskRow.department_id) } as Task), 403, "FORBIDDEN", "You cannot edit this task.");
+   requireRule(canEdit(actor, { created_by: String(taskRow.created_by), scope_type: taskRow.scope_type, department_id: taskRow.department_id === null ? null : String(taskRow.department_id) } as Task), 403, "FORBIDDEN", "You cannot edit this task.");
   return readRows("pm_work_assignment", ["id", "task_id", "assignee_user_id", "department_id_at_assignment", "status"], { task_id: { _eq: path[1] } }, 500);
  }
  if (route === "notifications") return readRows("pm_work_notification", ["id", "recipient_id", "event_id", "type", "payload", "read_at", "created_at"], { recipient_id: { _eq: actor.id } }, 100);
@@ -409,10 +417,11 @@ export async function liveRead(path: string[], workspace: Workspace, period: Rea
  const reader = new LiveReader((collection, fields, filter, limit, page) => readRows<Record<string, unknown>>(collection, fields, filter, limit, page));
   const engine = await reader.load(actor, workspace, period);
  if (route === "occurrences" || route === "occurrences/calendar" || route === "occurrences/backlog") {
-  const rows = route === "occurrences/backlog" ? engine.list("1900-01-01", period.from, period.employee).filter(o => !o.first_submission_id && o.status !== "CANCELLED" && o.due_at < engine.now && o.due_at < wallToUtc(period.from, "00:00", "Asia/Manila"))
-   : engine.list(period.from, period.to, period.employee);
+   const rows = route === "occurrences/backlog" ? engine.list("1900-01-01", period.from, period.employee).filter(o => !o.first_submission_id && o.status !== "CANCELLED" && o.due_at < engine.now && o.due_at < wallToUtc(period.from, "00:00", "Asia/Manila"))
+    : engine.list(period.from, period.to, period.employee);
+   const scopedRows = scope ? rows.filter(row => row.task_revision.scope_type === scope) : rows;
   // Final boundary check: My Tasks can only ever return the signed-in assignee's rows.
-  const scoped = workspace === "my-tasks" ? rows.filter(o => o.assignee.id === actor.id) : rows;
+   const scoped = workspace === "my-tasks" ? scopedRows.filter(o => o.assignee.id === actor.id) : scopedRows;
   return { items: scoped.slice((period.page - 1) * period.limit, period.page * period.limit), total: scoped.length, summary: engine.summary(period.from, period.to, period.employee) };
  }
  if (route === "analytics/company") return engine.summary(period.from, period.to, period.employee);
@@ -455,8 +464,8 @@ export async function liveDownload(fileId: string, workspace: Workspace): Promis
   const response = await fetch(`${base}/assets/${encodeURIComponent(String(file.directus_file_id))}`, { headers: { Authorization: `Bearer ${process.env.DIRECTUS_STATIC_TOKEN}` }, cache: "no-store", signal: AbortSignal.timeout(30000) });
   requireRule(response.ok && response.body, 502, "FILE_STORAGE_UNAVAILABLE", "Unable to read the authorized file.");
   const mime = typeof file.mime_type === "string" && file.mime_type ? file.mime_type : "application/octet-stream";
-  const isImage = mime.startsWith("image/");
-  return new Response(response.body, { headers: { "Content-Type": mime, "Content-Disposition": `${isImage ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(String(file.original_filename))}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
+  const inline = mime.startsWith("image/") || mime === "application/pdf";
+  return new Response(response.body, { headers: { "Content-Type": mime, "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(String(file.original_filename))}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
 }
 
 /** Do not replace this with non-atomic REST writes. Deployment is an explicit blocker. */
