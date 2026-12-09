@@ -66,11 +66,13 @@ export class LiveReader {
   const period = { from: date, to: date, page: 1, limit: 100 };
   let engine = await this.load(actor, workspace, period);
   if (!engine.state.occurrences.some(o => o.id === occurrenceId) && workspace === "my-tasks") engine = await this.load(actor, workspace, period);
-  const occurrence = engine.occurrence(occurrenceId); // Authorize before exposing files/history.
+   const occurrence = engine.occurrence(occurrenceId); // Authorize before exposing files/history.
+   const task = engine.task(occurrence.task_id);
+   const referenceRevisions = await this.all("pm_work_task_revision", ["id", "revision_number"], { task_id: { _eq: task.id }, revision_number: { _in: [task.revision_number, occurrence.task_revision.revision_number] } });
   const submissions = engine.state.submissions.filter(s => s.occurrence_id === occurrenceId);
   const [files, references, events, comments] = await Promise.all([
    this.byIds("pm_work_submission_file", ["*"], "submission_id", submissions.map(s => s.id)),
-   this.all("pm_work_task_reference_file", ["*"], { task_id: { _eq: occurrence.task_id }, task_revision_id: { _eq: row.task_revision_id } }),
+    this.all("pm_work_task_reference_file", ["*"], { task_id: { _eq: occurrence.task_id }, task_revision_id: { _in: referenceRevisions.map(revision => id(revision.id)) } }),
    this.all("pm_work_audit_event", ["*"], { task_id: { _eq: occurrence.task_id }, _or: [{ occurrence_id: { _eq: occurrenceId } }, { occurrence_id: { _null: true } }] }),
    this.all("pm_work_comment", ["*"], { occurrence_id: { _eq: occurrenceId } }),
   ]);
@@ -80,9 +82,15 @@ export class LiveReader {
    const fileId = `submission:${id(file.id)}`;
    submission.file_ids.push(fileId); engine.state.files.push(metadata(file, fileId, submission.submitted_by));
   }
-  for (const file of references) {
-   const fileId = `reference:${id(file.id)}`;
-   occurrence.task_revision.reference_file_ids.push(fileId); engine.state.files.push(metadata(file, fileId, id(file.added_by)));
+   // Resolve persisted rows, never staged IDs embedded in revision snapshots.
+   task.reference_file_ids = [];
+   occurrence.task_revision.reference_file_ids = [];
+   for (const file of references) {
+    const fileId = `reference:${id(file.id)}`;
+    const revision = referenceRevisions.find(revision => id(revision.id) === id(file.task_revision_id));
+    if (Number(revision?.revision_number) === task.revision_number) task.reference_file_ids.push(fileId);
+    if (Number(revision?.revision_number) === occurrence.task_revision.revision_number) occurrence.task_revision.reference_file_ids.push(fileId);
+    engine.state.files.push(metadata(file, fileId, id(file.added_by)));
   }
   const decode = (value: unknown) => typeof value === "string" ? JSON.parse(value) : value ?? null;
   engine.state.events = events.map(event => ({ id: id(event.id), event_type: String(event.event_type), task_id: id(event.task_id), occurrence_id: event.occurrence_id ? id(event.occurrence_id) : null, actor_id: event.actor_id ? id(event.actor_id) : String(event.system_actor ?? "System"), reason: String(event.reason ?? ""), old_values: decode(event.old_values), new_values: decode(event.new_values), created_at: utc(event.created_at), request_id: String(event.request_id), material: /^(TASK_(DETAILS_UPDATED|SCHEDULE_CHANGED|PAUSED|RESUMED|CANCELLED|ARCHIVED|DEADLINE_CHANGED)|OCCURRENCE_(REVIEWED|MARKED_DONE|DEADLINE_CHANGED|CANCELLED))$/.test(String(event.event_type)) })).sort((a, b) => a.created_at.localeCompare(b.created_at));

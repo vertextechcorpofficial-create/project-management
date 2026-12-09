@@ -250,7 +250,7 @@ export async function liveAmendTask(taskId: string, raw: unknown, key: string, w
   db.read("pm_work_recurrence", ["id", "schedule_version", "frequency", "interval_value", "interval_unit", "days_of_week", "day_of_month", "month_end_policy", "due_local_time", "timezone", "start_date", "end_date", "until_count"], { task_id: { _eq: taskId } }, 100),
   db.read("pm_work_assignment", ["id", "task_id", "assignee_user_id", "department_id_at_assignment", "status"], { task_id: { _eq: taskId } }, 500),
   new LiveReader((collection, fields, filter, limit, page) => db.read(collection, fields, filter, limit, page)).directory(bootstrap.actor, "assignor"),
-  db.read("pm_work_task_revision", ["revision_number"], { task_id: { _eq: taskId } }, 500),
+   db.read("pm_work_task_revision", ["id", "revision_number"], { task_id: { _eq: taskId } }, 500),
  ]);
  requireRule(taskRow, 404, "NOT_FOUND", "Task not found.");
  const existingScheduleRow = recurrenceRows.sort((a, b) => Number(b.schedule_version) - Number(a.schedule_version))[0];
@@ -259,7 +259,12 @@ export async function liveAmendTask(taskId: string, raw: unknown, key: string, w
  const oldSchedule: Schedule = { frequency: existingScheduleRow.frequency as Schedule["frequency"], interval_value: Number(existingScheduleRow.interval_value), interval_unit: existingScheduleRow.interval_unit as Schedule["interval_unit"] ?? undefined, days_of_week: Array.isArray(weekdays) ? weekdays : [], day_of_month: existingScheduleRow.day_of_month == null ? undefined : Number(existingScheduleRow.day_of_month), month_end_policy: existingScheduleRow.month_end_policy as Schedule["month_end_policy"], due_local_time: String(existingScheduleRow.due_local_time), timezone: String(existingScheduleRow.timezone), start_date: String(existingScheduleRow.start_date).slice(0, 10), end_date: existingScheduleRow.end_date ? String(existingScheduleRow.end_date).slice(0, 10) : undefined, until_count: existingScheduleRow.until_count ? Number(existingScheduleRow.until_count) : undefined };
  const taskRevision = Math.max(Number(taskRow.revision_number), ...priorRevisions.map(row => Number(row.revision_number) || 0));
  const task: Task = { id: taskId, title: String(taskRow.title), description: String(taskRow.description), scope_type: taskRow.scope_type as Task["scope_type"], department_id: taskRow.department_id == null ? null : String(taskRow.department_id), created_by: String(taskRow.created_by), report_to_user_id: String(taskRow.report_to_user_id), priority: taskRow.priority as Task["priority"], availability_start_at: parseUtcTimestamp(String(taskRow.availability_start_at)) ? new Date(parseUtcTimestamp(String(taskRow.availability_start_at))).toISOString() : String(taskRow.availability_start_at), schedule: oldSchedule, schedule_version: Number(existingScheduleRow.schedule_version), schedule_effective_at: String(taskRow.availability_start_at), revision_number: taskRevision, lifecycle_status: taskRow.lifecycle_status as Task["lifecycle_status"], created_at: String(taskRow.created_at), reference_file_ids: [] };
- requireRule(canEdit(bootstrap.actor, task), 403, "FORBIDDEN", "You cannot edit this task.");
+  requireRule(canEdit(bootstrap.actor, task), 403, "FORBIDDEN", "You cannot edit this task.");
+  const currentRevision = priorRevisions.find(row => Number(row.revision_number) === taskRevision);
+  if (currentRevision) {
+   const references = await db.read("pm_work_task_reference_file", ["id"], { task_id: { _eq: taskId }, task_revision_id: { _eq: currentRevision.id } }, 250);
+   task.reference_file_ids = references.map(row => `reference:${row.id}`);
+  }
   requireRule(input.expected_revision === Number(taskRow.revision_number) || input.expected_revision === taskRevision, 409, "STALE_REVISION", "This task changed. Refresh before editing.");
  requireRule(input.scope_type === task.scope_type && String(input.department_id ?? "") === String(task.department_id ?? ""), 422, "IMMUTABLE_SCOPE", "Task ownership scope cannot be changed by editing.");
   const state = emptyState(); state.employees = employeeDirectory;
@@ -278,7 +283,9 @@ export async function liveAmendTask(taskId: string, raw: unknown, key: string, w
   const assignmentsChanged = previouslyActiveUsers.size !== requestedUsers.size || [...previouslyActiveUsers].some(id => !requestedUsers.has(id));
   const now = new Date().toISOString();
    const revision = await db.create("pm_work_task_revision", { task_id: taskId, revision_number: updated.revision_number, changed_by: bootstrap.actor.id, change_reason: input.reason, snapshot: updated, changed_at: now });
-  await persistReferenceFiles(db, bootstrap.actor.id, taskId, String(revision.id), input.reference_file_ids, now);
+   const referenceRows = await persistReferenceFiles(db, bootstrap.actor.id, taskId, String(revision.id), input.reference_file_ids, now);
+   updated.reference_file_ids = referenceRows.map(row => `reference:${row.id}`);
+   await db.update("pm_work_task_revision", String(revision.id), { snapshot: updated });
  let recurrenceId = String(existingScheduleRow.id);
  if (scheduleChanged) {
   const schedule = updated.schedule;
@@ -457,8 +464,8 @@ export async function liveDownload(fileId: string, workspace: Workspace): Promis
   const response = await fetch(`${base}/assets/${encodeURIComponent(String(file.directus_file_id))}`, { headers: { Authorization: `Bearer ${process.env.DIRECTUS_STATIC_TOKEN}` }, cache: "no-store", signal: AbortSignal.timeout(30000) });
   requireRule(response.ok && response.body, 502, "FILE_STORAGE_UNAVAILABLE", "Unable to read the authorized file.");
   const mime = typeof file.mime_type === "string" && file.mime_type ? file.mime_type : "application/octet-stream";
-  const isImage = mime.startsWith("image/");
-  return new Response(response.body, { headers: { "Content-Type": mime, "Content-Disposition": `${isImage ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(String(file.original_filename))}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
+  const inline = mime.startsWith("image/") || mime === "application/pdf";
+  return new Response(response.body, { headers: { "Content-Type": mime, "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(String(file.original_filename))}`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
 }
 
 /** Do not replace this with non-atomic REST writes. Deployment is an explicit blocker. */

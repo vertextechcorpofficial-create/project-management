@@ -51,7 +51,7 @@ export function useTaskForm({ task, bootstrap, api, onSaved }: {
    const fileIds = [...(task?.reference_file_ids ?? [])];
    for (const file of references) { const data = new FormData(); data.append("file", file); const upload = await api<WorkFile>("uploads/stage", { method: "POST", body: data }); fileIds.push(upload.id); }
    const payload = {
-    title, description, scope_type: scope, department_id: dept, assignee_user_ids: assignees, report_to_user_id: report || undefined, priority,
+     title, description, scope_type: scope, department_id: dept || undefined, assignee_user_ids: assignees, report_to_user_id: report || undefined, priority,
     availability_start_at: timing.availability_start_at, reference_file_ids: fileIds,
     schedule: { frequency, interval_value: frequency === "ONCE" ? 1 : interval, interval_unit: frequency === "CUSTOM" ? unit : undefined, days_of_week: frequency === "WEEKLY" || frequency === "CUSTOM" && unit === "WEEK" ? weekdays : [], day_of_month: frequency === "MONTHLY" || frequency === "CUSTOM" && unit === "MONTH" ? monthday : undefined, month_end_policy: monthEnd, due_local_time: time, timezone: "Asia/Manila", start_date: start, end_date: end || undefined },
     ...(task ? { expected_revision: task.revision_number, reason } : {}),

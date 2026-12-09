@@ -83,7 +83,9 @@ export class TaskWriter {
    const snapshot = { ...task, id: taskId, description: String(taskRow.description ?? task.description) };
      const revision = await one("pm_work_task_revision", { task_id: taskId, revision_number: 1, changed_by: actor.id, change_reason: "Initial task creation", snapshot, changed_at: this.now });
     const referenceRows = await persistReferenceFiles(this.db, actor.id, taskId, rowId(revision), input.reference_file_ids, this.now);
-    journal.push({ collection: "pm_work_task_reference_file", ids: referenceRows.map(rowId) });
+     journal.push({ collection: "pm_work_task_reference_file", ids: referenceRows.map(rowId) });
+     snapshot.reference_file_ids = referenceRows.map(row => `reference:${rowId(row)}`);
+     await this.db.update("pm_work_task_revision", rowId(revision), { snapshot });
     const s = task.schedule;
    const recurrence = await one("pm_work_recurrence", {
     task_id: taskId, schedule_version: 1, frequency: s.frequency, interval_value: s.interval_value,
