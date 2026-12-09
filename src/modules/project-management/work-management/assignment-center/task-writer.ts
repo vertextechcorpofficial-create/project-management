@@ -16,13 +16,17 @@ export async function persistReferenceFiles(db: WorkDatabase, actorId: string, t
   const existingIds = referenceIds.map(fileId => /^reference:(\d+)$/.exec(fileId)?.[1]).filter((fileId): fileId is string => !!fileId);
   requireRule(stagedIds.length + existingIds.length === referenceIds.length, 422, "INVALID_UPLOAD", "Reference attachment identifiers are invalid.");
   const [staged, existing] = await Promise.all([
-    stagedIds.length ? db.read("pm_work_staged_upload", ["id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "sha256"], { id: { _in: stagedIds }, owner_id: { _eq: actorId }, state: { _eq: "VERIFIED" } }, stagedIds.length) : Promise.resolve([]),
-    existingIds.length ? db.read("pm_work_task_reference_file", ["id", "staged_upload_id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "sha256", "added_by"], { id: { _in: existingIds }, task_id: { _eq: taskId } }, existingIds.length) : Promise.resolve([]),
+    stagedIds.length ? db.read("pm_work_staged_upload", ["id", "directus_file_id", "original_filename", "mime_type", "size_bytes"], { id: { _in: stagedIds }, owner_id: { _eq: actorId }, state: { _eq: "VERIFIED" } }, stagedIds.length) : Promise.resolve([]),
+    existingIds.length ? db.read("pm_work_task_reference_file", ["id", "staged_upload_id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "added_by"], { id: { _in: existingIds }, task_id: { _eq: taskId } }, existingIds.length) : Promise.resolve([]),
   ]);
   requireRule(staged.length === new Set(stagedIds).size, 422, "INVALID_UPLOAD", "A reference attachment is missing, expired, already claimed, or belongs to another account.");
   requireRule(existing.length === new Set(existingIds).size, 404, "REFERENCE_NOT_FOUND", "A reference attachment no longer exists on this task.");
   const created: DatabaseRow[] = [];
-  for (const source of [...existing, ...staged]) {
+  for (const source of existing) {
+    await db.update("pm_work_task_reference_file", String(source.id), { task_revision_id: revisionId });
+    created.push({ ...source, task_revision_id: revisionId });
+  }
+  for (const source of staged) {
     created.push(await db.create("pm_work_task_reference_file", {
       task_id: taskId, task_revision_id: revisionId, staged_upload_id: source.staged_upload_id ?? source.id, directus_file_id: source.directus_file_id,
       original_filename: source.original_filename, mime_type: source.mime_type, size_bytes: source.size_bytes,

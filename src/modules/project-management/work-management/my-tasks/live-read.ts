@@ -68,7 +68,7 @@ export class LiveReader {
   const submissions = engine.state.submissions.filter(s => s.occurrence_id === occurrenceId);
   const [files, references, events, comments] = await Promise.all([
    this.byIds("pm_work_submission_file", ["*"], "submission_id", submissions.map(s => s.id)),
-    this.all("pm_work_task_reference_file", ["*"], { task_id: { _eq: occurrence.task_id }, task_revision_id: { _in: referenceRevisions.map(revision => id(revision.id)) } }),
+     this.all("pm_work_task_reference_file", ["id", "task_id", "task_revision_id", "staged_upload_id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "added_by"], { task_id: { _eq: occurrence.task_id }, task_revision_id: { _in: referenceRevisions.map(revision => id(revision.id)) } }),
    this.all("pm_work_audit_event", ["*"], { task_id: { _eq: occurrence.task_id }, _or: [{ occurrence_id: { _eq: occurrenceId } }, { occurrence_id: { _null: true } }] }),
    this.all("pm_work_comment", ["*"], { occurrence_id: { _eq: occurrenceId } }),
   ]);

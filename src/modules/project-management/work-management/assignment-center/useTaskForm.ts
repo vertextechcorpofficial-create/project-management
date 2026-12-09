@@ -9,8 +9,8 @@ import { assignmentAvailability } from "./availability";
 import { validateTaskTiming } from "./task-timing";
 import { workMutationError, workMutationSuccess } from "../toast-feedback";
 
-export function useTaskForm({ task, bootstrap, api, onSaved }: {
- task: Task | null; bootstrap: Bootstrap; api: WorkApi; onSaved: () => void;
+export function useTaskForm({ task, bootstrap, api, onSaved, removedReferenceIds = [] }: {
+ task: Task | null; bootstrap: Bootstrap; api: WorkApi; onSaved: () => void; removedReferenceIds?: string[];
 }) {
  const [title, setTitle] = useState(task?.title ?? ""); const [description, setDescription] = useState(task?.description ?? "");
  const [scope, setScope] = useState<"DEPARTMENT" | "GLOBAL">(task?.scope_type ?? "DEPARTMENT");
@@ -48,7 +48,7 @@ export function useTaskForm({ task, bootstrap, api, onSaved }: {
    // Validate before staging files or issuing any business write. This uses the
    // selected datetime-local string, not the assignment-permissions object.
    const timing = validateTaskTiming(start, time, availability, frequency === "ONCE" ? "" : end);
-   const fileIds = [...(task?.reference_file_ids ?? [])];
+    const fileIds = (task?.reference_file_ids ?? []).filter(id => !removedReferenceIds.includes(id));
    for (const file of references) { const data = new FormData(); data.append("file", file); const upload = await api<WorkFile>("uploads/stage", { method: "POST", body: data }); fileIds.push(upload.id); }
    const payload = {
      title, description, scope_type: scope, department_id: dept || undefined, assignee_user_ids: assignees, report_to_user_id: report || undefined, priority,

@@ -112,7 +112,7 @@ export class WorkEngine {
   const input = Amendment.parse(raw); const task = this.task(taskId); this.editable(task); this.expected(task.revision_number, input.expected_revision);
   const { department, report, users } = this.people(input); const before = structuredClone(task);
   requireRule(input.scope_type === task.scope_type && department === task.department_id, 422, "IMMUTABLE_SCOPE", "Create another task to change ownership scope.");
-  const addedReferences = input.reference_file_ids.filter(f => !task.reference_file_ids.includes(f));
+  const addedReferences = input.reference_file_ids.filter(f => /^\d+$/.test(f) && !task.reference_file_ids.includes(f));
   for (const file of this.files(addedReferences)) file.state = "CLAIMED";
    const normalizeSchedule = (schedule: Schedule) => ({ ...schedule, due_local_time: schedule.due_local_time.slice(0, 5), days_of_week: [...schedule.days_of_week].sort((a, b) => a - b) });
    const scheduleChanged = JSON.stringify(normalizeSchedule(task.schedule)) !== JSON.stringify(normalizeSchedule(input.schedule));

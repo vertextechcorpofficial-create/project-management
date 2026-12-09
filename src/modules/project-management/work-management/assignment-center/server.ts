@@ -87,7 +87,7 @@ function workDatabase() {
 }
 
 async function loadReferenceFiles(database: WorkDatabase, actor: Employee): Promise<WorkFile[]> {
-  const rows = await database.read("pm_work_staged_upload", ["id", "owner_id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "sha256", "expires_at"], { owner_id: { _eq: actor.id }, state: { _eq: "VERIFIED" } }, 250);
+  const rows = await database.read("pm_work_staged_upload", ["id", "owner_id", "directus_file_id", "original_filename", "mime_type", "size_bytes", "expires_at"], { owner_id: { _eq: actor.id }, state: { _eq: "VERIFIED" } }, 250);
   const now = Date.now();
   return rows.map(row => { const expiresAt = parseUtcTimestamp(String(row.expires_at)); return { id: String(row.id), owner_id: String(row.owner_id), name: String(row.original_filename), mime: String(row.mime_type), size: Number(row.size_bytes ?? 0), sha256: String(row.sha256 ?? ""), expires_at: Number.isFinite(expiresAt) ? new Date(expiresAt).toISOString() : "", state: "VERIFIED" as const, bytes: "" }; }).filter(file => file.expires_at && parseUtcTimestamp(file.expires_at) > now);
 }
